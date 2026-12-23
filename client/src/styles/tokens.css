@@ -1,0 +1,84 @@
+:root {
+  /* Light Mode (Default: Sage-Celadon & Slate-Indigo from visual reference) */
+  --bg-canvas: #cbd5c5;
+  --bg-surface: #d6dfd1;
+  --bg-elevated: #dfe7da;
+  --bg-row-hover: #d8e1d3;
+  --bg-row-active: #c0ccb9;
+
+  --ink-primary: #272a4d;
+  --ink-accent: #46497a;
+  --ink-accent-hover: #353864;
+  --ink-on-accent: #edf2ea;
+  --ink-muted: #4b4f70;
+
+  --border-hairline: rgba(70, 73, 122, 0.34);
+  --border-strong: #46497a;
+
+  /* Chessboard & Post-Game Eval Bar */
+  --board-light: #e1e8dc;
+  --board-dark: #5b5f8f;
+  --board-highlight: rgba(70, 73, 122, 0.28);
+  --eval-white: #e1e8dc;
+  --eval-black: #46497a;
+  --eval-text-on-white: #272a4d;
+  --eval-text-on-black: #edf2ea;
+
+  /* Semantic Move Classifications (WCAG AA on light sage) */
+  --cls-book: #6b5344;
+  --cls-great: #1d4ed8;
+  --cls-best: #15803d;
+  --cls-excellent: #0f766e;
+  --cls-good: #3f6212;
+  --cls-inaccuracy: #a16207;
+  --cls-mistake: #c2410c;
+  --cls-blunder: #b91c1c;
+
+  /* Typography */
+  --font-serif: 'Newsreader', Georgia, 'Times New Roman', serif;
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Radii & Spacing */
+  --radius-none: 0px;
+  --radius-xs: 2px;
+  --focus-ring: 2px solid var(--ink-accent);
+  --transition-fast: 140ms ease;
+}
+
+:root[data-theme='dark'] {
+  /* Dark Mode (Inverted Midnight Indigo & Sage-Celadon) */
+  --bg-canvas: #171926;
+  --bg-surface: #1e2133;
+  --bg-elevated: #262a40;
+  --bg-row-hover: #22253a;
+  --bg-row-active: #2b2f49;
+
+  --ink-primary: #e4eae0;
+  --ink-accent: #cbd5c5;
+  --ink-accent-hover: #dde5d8;
+  --ink-on-accent: #171926;
+  --ink-muted: #a1a6cc;
+
+  --border-hairline: rgba(126, 131, 178, 0.34);
+  --border-strong: #cbd5c5;
+
+  /* Chessboard & Post-Game Eval Bar */
+  --board-light: #b7c4b0;
+  --board-dark: #3b3f6b;
+  --board-highlight: rgba(203, 213, 197, 0.32);
+  --eval-white: #cbd5c5;
+  --eval-black: #3b3f6b;
+  --eval-text-on-white: #171926;
+  --eval-text-on-black: #e4eae0;
+
+  /* Semantic Move Classifications (WCAG AA on midnight indigo) */
+  --cls-book: #d4b89c;
+  --cls-great: #7dd3fc;
+  --cls-best: #6ee7b7;
+  --cls-excellent: #5eead4;
+  --cls-good: #bef264;
+  --cls-inaccuracy: #fcd34d;
+  --cls-mistake: #fdba74;
+  --cls-blunder: #fca5a5;
+}
