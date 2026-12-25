@@ -1,0 +1,64 @@
+/* Manual Logger Specifics */
+.log-panel {
+  padding: 24px 24px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  overflow-y: auto;
+}
+
+.log-header h1 {
+  margin: 0 0 4px;
+  font-family: var(--font-serif);
+  font-size: 28px;
+  font-weight: 500;
+  color: var(--ink-accent);
+}
+
+.log-header p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border: 1px solid var(--border-strong);
+}
+
+.mode-switch-btn {
+  min-height: 38px;
+  border: none;
+  background: transparent;
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.mode-switch-btn.active {
+  background-color: var(--ink-accent);
+  color: var(--ink-on-accent);
+}
+
+.board-controls-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  justify-content: center;
+}
+
+.mini-scoresheet {
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface);
+  padding: 12px;
+  min-height: 92px;
+  max-height: 170px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.7;
+}
