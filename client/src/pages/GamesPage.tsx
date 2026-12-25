@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { deleteGame, fetchGames } from '../lib/api';
+import { deleteGame, fetchGames, isAbortError } from '../lib/api';
 import { SyncChessComModal } from '../components/SyncChessComModal';
-import type { GameRecord, SyncChessComResult } from '../types';
+import type { GameSummaryRecord, SyncChessComResult } from '../types';
 
 function formatDate(iso: string): string {
   const d = new Date(iso);
@@ -15,38 +15,73 @@ function formatPlayer(name: string, rating: number | null): string {
 }
 
 export function GamesPage() {
-  const [games, setGames] = useState<GameRecord[]>([]);
+  const [games, setGames] = useState<GameSummaryRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'chesscom' | 'manual'>('all');
   const [analyzedFilter, setAnalyzedFilter] = useState<'all' | 'true' | 'false'>('all');
   const [syncOpen, setSyncOpen] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [deletingIds, setDeletingIds] = useState<Set<number>>(() => new Set());
 
-  const loadGames = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const list = await fetchGames({
-        search: search.trim() || undefined,
-        source: sourceFilter,
-        analyzed: analyzedFilter,
-      });
-      setGames(list);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load games.');
-    } finally {
-      setLoading(false);
-    }
-  }, [search, sourceFilter, analyzedFilter]);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const loadGames = useCallback(
+    async (opts?: { append?: boolean; cursor?: string | null }) => {
+      const append = Boolean(opts?.append);
+      if (append && !opts?.cursor) return;
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoadingMore(false);
+        setLoading(true);
+      }
+      setError(null);
+
+      try {
+        const result = await fetchGames({
+          search: search.trim() || undefined,
+          source: sourceFilter,
+          analyzed: analyzedFilter,
+          cursor: append ? (opts?.cursor ?? undefined) : undefined,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+
+        setGames((prev) => (append ? [...prev, ...result.games] : result.games));
+        setNextCursor(result.nextCursor);
+        setHasMore(result.hasMore);
+      } catch (err) {
+        if (isAbortError(err) || controller.signal.aborted) return;
+        setError(err instanceof Error ? err.message : 'Unable to load games.');
+      } finally {
+        if (abortRef.current === controller) {
+          setLoading(false);
+          setLoadingMore(false);
+          abortRef.current = null;
+        }
+      }
+    },
+    [search, sourceFilter, analyzedFilter]
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void loadGames();
     }, 120);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      abortRef.current?.abort();
+    };
   }, [loadGames]);
 
   const handleSynced = (result: SyncChessComResult) => {
@@ -57,14 +92,22 @@ export function GamesPage() {
   };
 
   const handleDelete = async (id: number) => {
-    setDeletingId(id);
+    setDeletingIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
     try {
       await deleteGame(id);
       setGames((prev) => prev.filter((g) => g.id !== id));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to delete game.');
     } finally {
-      setDeletingId(null);
+      setDeletingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -191,7 +234,7 @@ export function GamesPage() {
       {loading ? (
         <div className="state-panel" role="status">
           <h2>Loading archive...</h2>
-          <p>Fetching your saved games from SQLite.</p>
+          <p>Fetching your saved games...</p>
         </div>
       ) : games.length === 0 ? (
         <div className="state-panel">
@@ -275,11 +318,11 @@ export function GamesPage() {
                       <button
                         type="button"
                         className="delete-btn"
-                        disabled={deletingId === game.id}
+                        disabled={deletingIds.has(game.id)}
                         onClick={() => void handleDelete(game.id)}
                         aria-label={`Delete game ${game.white_player} vs ${game.black_player}`}
                       >
-                        {deletingId === game.id ? '...' : 'Delete'}
+                        {deletingIds.has(game.id) ? '...' : 'Delete'}
                       </button>
                     </div>
                   </td>
@@ -287,6 +330,18 @@ export function GamesPage() {
               ))}
             </tbody>
           </table>
+          {hasMore && nextCursor && (
+            <div style={{ display: 'flex', justifyContent: 'center', marginTop: 16 }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={loadingMore}
+                onClick={() => void loadGames({ append: true, cursor: nextCursor })}
+              >
+                {loadingMore ? 'Loading more...' : 'Load More Games'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

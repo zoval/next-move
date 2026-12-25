@@ -19,6 +19,10 @@ export interface PostGameAnalysisOutput {
   moves: MoveAnalysisRecord[];
 }
 
+const INIT_TIMEOUT_MS = 15_000;
+const PLY_TIMEOUT_MS = 30_000;
+const DEFAULT_START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+
 class StockfishUciClient {
   private worker: Worker;
   private currentResolve: ((ev: EngineEval) => void) | null = null;
@@ -27,17 +31,29 @@ class StockfishUciClient {
   private latestMate: number | null = null;
   private sideToMove: 'w' | 'b' = 'w';
   private readyResolve: (() => void) | null = null;
+  private readyReject: ((err: Error) => void) | null = null;
+  private readyTimer: ReturnType<typeof setTimeout> | null = null;
+  private evalTimer: ReturnType<typeof setTimeout> | null = null;
   private terminated = false;
 
   constructor(workerUrl: string) {
+    if (typeof Worker === 'undefined') {
+      throw new Error('Web Workers are not supported in this browser.');
+    }
+
     this.worker = new Worker(workerUrl);
     this.worker.onmessage = (event: MessageEvent<string>) => {
       const line = typeof event.data === 'string' ? event.data.trim() : '';
       if (!line) return;
 
       if (line === 'readyok' && this.readyResolve) {
+        if (this.readyTimer !== null) {
+          clearTimeout(this.readyTimer);
+          this.readyTimer = null;
+        }
         const res = this.readyResolve;
         this.readyResolve = null;
+        this.readyReject = null;
         res();
         return;
       }
@@ -60,6 +76,10 @@ class StockfishUciClient {
         const parts = line.split(/\s+/);
         const bestMove = parts[1] && parts[1] !== '(none)' ? parts[1] : null;
         if (this.currentResolve) {
+          if (this.evalTimer !== null) {
+            clearTimeout(this.evalTimer);
+            this.evalTimer = null;
+          }
           const resolve = this.currentResolve;
           this.currentResolve = null;
           this.currentReject = null;
@@ -73,17 +93,49 @@ class StockfishUciClient {
     };
 
     this.worker.onerror = (err) => {
-      if (this.currentReject) {
-        this.currentReject(new Error(err.message || 'Stockfish Web Worker error'));
-        this.currentResolve = null;
-        this.currentReject = null;
-      }
+      this.failPending(new Error(err.message || 'Stockfish Web Worker error'));
+    };
+
+    this.worker.onmessageerror = () => {
+      this.failPending(new Error('Stockfish Web Worker message error.'));
     };
   }
 
+  private failPending(err: Error): void {
+    if (this.readyTimer !== null) {
+      clearTimeout(this.readyTimer);
+      this.readyTimer = null;
+    }
+    if (this.evalTimer !== null) {
+      clearTimeout(this.evalTimer);
+      this.evalTimer = null;
+    }
+    if (this.readyReject) {
+      const reject = this.readyReject;
+      this.readyResolve = null;
+      this.readyReject = null;
+      reject(err);
+    }
+    if (this.currentReject) {
+      const reject = this.currentReject;
+      this.currentResolve = null;
+      this.currentReject = null;
+      reject(err);
+    }
+  }
+
   async init(): Promise<void> {
-    await new Promise<void>((resolve) => {
+    if (this.terminated) {
+      throw new Error('Analysis cancelled.');
+    }
+
+    await new Promise<void>((resolve, reject) => {
       this.readyResolve = resolve;
+      this.readyReject = reject;
+      this.readyTimer = setTimeout(() => {
+        this.failPending(new Error('Stockfish initialization timed out.'));
+      }, INIT_TIMEOUT_MS);
+
       this.worker.postMessage('uci');
       this.worker.postMessage('setoption name Threads value 1');
       this.worker.postMessage('setoption name Hash value 32');
@@ -94,7 +146,8 @@ class StockfishUciClient {
   async evaluatePosition(
     uciMoves: string[],
     sideToMove: 'w' | 'b',
-    depth: number
+    depth: number,
+    startFen?: string
   ): Promise<EngineEval> {
     if (this.terminated) {
       throw new Error('Analysis cancelled.');
@@ -107,11 +160,16 @@ class StockfishUciClient {
     return new Promise<EngineEval>((resolve, reject) => {
       this.currentResolve = resolve;
       this.currentReject = reject;
+      this.evalTimer = setTimeout(() => {
+        this.failPending(new Error('Stockfish evaluation timed out.'));
+      }, PLY_TIMEOUT_MS);
 
+      const useCustomFen = Boolean(startFen && startFen !== DEFAULT_START_FEN);
+      const basePos = useCustomFen ? `position fen ${startFen}` : 'position startpos';
       const positionCmd =
         uciMoves.length === 0
-          ? 'position startpos'
-          : `position startpos moves ${uciMoves.join(' ')}`;
+          ? basePos
+          : `${basePos} moves ${uciMoves.join(' ')}`;
 
       this.worker.postMessage(positionCmd);
       this.worker.postMessage(`go depth ${depth}`);
@@ -120,11 +178,7 @@ class StockfishUciClient {
 
   terminate(): void {
     this.terminated = true;
-    if (this.currentReject) {
-      this.currentReject(new Error('Analysis cancelled.'));
-      this.currentResolve = null;
-      this.currentReject = null;
-    }
+    this.failPending(new Error('Analysis cancelled.'));
     this.worker.terminate();
   }
 }
@@ -139,6 +193,10 @@ export async function runPostGameAnalysis(params: {
   signal?: AbortSignal;
   onProgress?: (progress: AnalysisProgress) => void;
 }): Promise<PostGameAnalysisOutput> {
+  if (params.signal?.aborted) {
+    throw new Error('Analysis cancelled.');
+  }
+
   const depth = params.depth ?? 12;
   const chess = new Chess();
   chess.loadPgn(params.pgn);
@@ -149,6 +207,14 @@ export async function runPostGameAnalysis(params: {
     throw new Error('Cannot analyze an empty game.');
   }
 
+  const startFen =
+    verboseMoves[0]?.before ?? (chess.header().FEN || DEFAULT_START_FEN);
+  const startTurn: 'w' | 'b' = startFen.split(/\s+/)[1] === 'b' ? 'b' : 'w';
+
+  if (params.signal?.aborted) {
+    throw new Error('Analysis cancelled.');
+  }
+
   const opening = detectOpening(verboseMoves.map((m) => m.san));
   const engine = new StockfishUciClient('/stockfish/stockfish-17.1-lite-single-03e3232.js');
 
@@ -156,11 +222,20 @@ export async function runPostGameAnalysis(params: {
   params.signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
+    if (params.signal?.aborted) {
+      throw new Error('Analysis cancelled.');
+    }
+
     await engine.init();
 
     const uciHistory: string[] = [];
     // Evaluate starting position (ply 0)
-    let prevEval: EngineEval = await engine.evaluatePosition([], 'w', depth);
+    let prevEval: EngineEval = await engine.evaluatePosition(
+      [],
+      startTurn,
+      depth,
+      startFen
+    );
     const analyzedMoves: MoveAnalysisRecord[] = [];
 
     for (let i = 0; i < totalPlies; i++) {
@@ -192,7 +267,12 @@ export async function runPostGameAnalysis(params: {
       } else if (replay.isDraw() || replay.isStalemate()) {
         afterEval = { cp: 0, mate: null, bestMove: null };
       } else {
-        afterEval = await engine.evaluatePosition(uciHistory, nextTurn, depth);
+        afterEval = await engine.evaluatePosition(
+          uciHistory,
+          nextTurn,
+          depth,
+          startFen
+        );
       }
 
       const { classification, winProbLoss, accuracy } = classifyMove({

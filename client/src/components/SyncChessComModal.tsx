@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useAuth } from '../context/AuthContext';
 import { syncChessComGames } from '../lib/api';
 import type { SyncChessComResult } from '../types';
 
@@ -28,15 +29,21 @@ export function SyncChessComModal({
   onClose,
   onSynced,
 }: SyncChessComModalProps) {
+  const { user } = useAuth();
+  const storageKey = user ? `nextmove_chesscom_user:${user.id}` : 'nextmove_chesscom_user';
   const now = new Date();
   const [username, setUsername] = useState(
-    () => localStorage.getItem('nextmove_chesscom_user') ?? ''
+    () => localStorage.getItem(storageKey) ?? ''
   );
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setUsername(localStorage.getItem(storageKey) ?? '');
+  }, [storageKey]);
 
   useEffect(() => {
     if (!open) return;
@@ -65,7 +72,7 @@ export function SyncChessComModal({
     setLoading(true);
     setError(null);
     try {
-      localStorage.setItem('nextmove_chesscom_user', trimmed);
+      localStorage.setItem(storageKey, trimmed);
       const result = await syncChessComGames({ username: trimmed, year, month });
       onSynced(result);
       onClose();
@@ -122,7 +129,7 @@ export function SyncChessComModal({
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="your_username"
-              autoComplete="username"
+              autoComplete="off"
               disabled={loading}
               required
             />

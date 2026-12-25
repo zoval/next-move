@@ -46,9 +46,23 @@ export interface MoveAnalysisRecord {
   accuracy: number;
 }
 
+export type GameSummaryRecord = Omit<GameRecord, 'pgn'>;
+
+export interface PaginatedGamesResponse {
+  games: GameSummaryRecord[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
 export interface SyncChessComResult {
   totalFetched: number;
   importedCount: number;
   skippedCount: number;
-  games: GameRecord[];
+  games: GameSummaryRecord[];
+}
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  created_at: string;
 }

@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { Chess } from 'chess.js';
 import { Chessboard } from 'react-chessboard';
 import { useContainerWidth } from '../hooks/useContainerWidth';
-import { fetchGameDetail, persistGameAnalysis } from '../lib/api';
+import { fetchGameDetail, isAbortError, persistGameAnalysis } from '../lib/api';
 import { runPostGameAnalysis, type AnalysisProgress } from '../lib/analyzer';
 import {
   evalToWhiteBarPercent,
@@ -49,6 +49,19 @@ function getInitials(name: string): string {
   return clean.slice(0, 2).toUpperCase();
 }
 
+function isSafeHttpsUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      parsed.protocol === 'https:' &&
+      (host === 'chess.com' || host.endsWith('.chess.com'))
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function GameReviewPage() {
   const { id } = useParams<{ id: string }>();
   const gameId = Number(id);
@@ -80,27 +93,29 @@ export function GameReviewPage() {
       return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
+    setAnalysisError(null);
+    setIsPlaying(false);
 
-    fetchGameDetail(gameId)
+    fetchGameDetail(gameId, controller.signal)
       .then((data) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setGame(data.game);
         setAnalyses(data.analyses);
         setCurrentPly(0);
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (isAbortError(err) || controller.signal.aborted) return;
         setError(err instanceof Error ? err.message : 'Unable to load game.');
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
       abortRef.current?.abort();
     };
   }, [gameId]);
@@ -115,7 +130,8 @@ export function GameReviewPage() {
     }
 
     const verboseMoves = chess.history({ verbose: true });
-    const fens: string[] = [new Chess().fen()];
+    const startFen = verboseMoves[0]?.before ?? (chess.header().FEN || new Chess().fen());
+    const fens: string[] = [startFen];
     for (const m of verboseMoves) {
       fens.push(m.after);
     }
@@ -124,13 +140,50 @@ export function GameReviewPage() {
     const opening = detectOpening(sanList);
     const clocks = parsePgnClocks(game.pgn, verboseMoves.length, game.time_control);
 
+    const whiteClockAtPly: (number | null)[] = new Array(verboseMoves.length + 1).fill(null);
+    const blackClockAtPly: (number | null)[] = new Array(verboseMoves.length + 1).fill(null);
+    if (clocks.hasClocks) {
+      let whiteRem = clocks.initialSeconds;
+      let blackRem = clocks.initialSeconds;
+      whiteClockAtPly[0] = whiteRem;
+      blackClockAtPly[0] = blackRem;
+      for (let i = 0; i < verboseMoves.length; i++) {
+        const info = clocks.perPly[i];
+        if (info && info.remainingSeconds !== null) {
+          if (i % 2 === 0) whiteRem = info.remainingSeconds;
+          else blackRem = info.remainingSeconds;
+        }
+        whiteClockAtPly[i + 1] = whiteRem;
+        blackClockAtPly[i + 1] = blackRem;
+      }
+    }
+
     return {
       moves: verboseMoves,
       fens,
       opening,
       clocks,
+      whiteClockAtPly,
+      blackClockAtPly,
     };
   }, [game]);
+
+  const fullMoveRows = useMemo(() => {
+    if (!parsedGame) return [];
+    const rows: {
+      moveNum: number;
+      whitePly: number;
+      blackPly: number | null;
+    }[] = [];
+    for (let i = 0; i < parsedGame.moves.length; i += 2) {
+      rows.push({
+        moveNum: Math.floor(i / 2) + 1,
+        whitePly: i + 1,
+        blackPly: i + 1 < parsedGame.moves.length ? i + 2 : null,
+      });
+    }
+    return rows;
+  }, [parsedGame]);
 
   const totalPlies = parsedGame?.moves.length ?? 0;
 
@@ -247,19 +300,22 @@ export function GameReviewPage() {
         onProgress: (p) => setProgress(p),
       });
 
-      const saved = await persistGameAnalysis(game.id, output);
+      const saved = await persistGameAnalysis(game.id, output, controller.signal);
+      if (controller.signal.aborted) return;
       setGame(saved.game);
       setAnalyses(saved.analyses);
     } catch (err) {
-      if (!controller.signal.aborted) {
+      if (!isAbortError(err) && !controller.signal.aborted) {
         setAnalysisError(
           err instanceof Error ? err.message : 'Stockfish post-game analysis failed.'
         );
       }
     } finally {
-      setAnalyzing(false);
-      setProgress(null);
-      abortRef.current = null;
+      if (abortRef.current === controller) {
+        setAnalyzing(false);
+        setProgress(null);
+        abortRef.current = null;
+      }
     }
   }, [game, analyzing, totalPlies]);
 
@@ -284,29 +340,18 @@ export function GameReviewPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `next-move-${game.white_player}-vs-${game.black_player}-${game.id}.pgn`;
+    const white = game.white_player.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const black = game.black_player.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    link.download = `next-move-${white}-vs-${black}-${game.id}.pgn`;
     document.body.appendChild(link);
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
   };
 
-  // Compute remaining clocks for White and Black at currentPly
-  const { whiteClockRemaining, blackClockRemaining } = useMemo(() => {
-    if (!parsedGame || !parsedGame.clocks.hasClocks) {
-      return { whiteClockRemaining: null, blackClockRemaining: null };
-    }
-    let whiteRem = parsedGame.clocks.initialSeconds;
-    let blackRem = parsedGame.clocks.initialSeconds;
-
-    for (let i = 0; i < currentPly; i++) {
-      const info = parsedGame.clocks.perPly[i];
-      if (!info || info.remainingSeconds === null) continue;
-      if (i % 2 === 0) whiteRem = info.remainingSeconds;
-      else blackRem = info.remainingSeconds;
-    }
-    return { whiteClockRemaining: whiteRem, blackClockRemaining: blackRem };
-  }, [parsedGame, currentPly]);
+  // O(1) lookup of precomputed remaining clocks for White and Black at currentPly
+  const whiteClockRemaining = parsedGame?.whiteClockAtPly[currentPly] ?? null;
+  const blackClockRemaining = parsedGame?.blackClockAtPly[currentPly] ?? null;
 
   // Compute post-game Eval Bar values for currentPly (strictly from saved post-game analysis)
   const currentEval = useMemo(() => {
@@ -390,19 +435,6 @@ export function GameReviewPage() {
           clock: blackClockRemaining,
           active: currentPly > 0 && currentPly % 2 === 1,
         };
-
-  const fullMoveRows: {
-    moveNum: number;
-    whitePly: number;
-    blackPly: number | null;
-  }[] = [];
-  for (let i = 0; i < parsedGame.moves.length; i += 2) {
-    fullMoveRows.push({
-      moveNum: Math.floor(i / 2) + 1,
-      whitePly: i + 1,
-      blackPly: i + 1 < parsedGame.moves.length ? i + 2 : null,
-    });
-  }
 
   const totalGreat = summaryCounts.white.great + summaryCounts.black.great;
   const totalBest = summaryCounts.white.best + summaryCounts.black.best;
@@ -757,13 +789,13 @@ export function GameReviewPage() {
                     <span className="font-mono">{game.time_control}</span>
                   </div>
                 )}
-                {game.external_url && (
+                {game.external_url && isSafeHttpsUrl(game.external_url) && (
                   <div className="meta-item">
                     <span className="meta-key">Original Game</span>
                     <a
                       href={game.external_url}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       style={{ textDecoration: 'underline' }}
                     >
                       Open on Chess.com
