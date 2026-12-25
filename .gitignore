@@ -7,3 +7,4 @@ server/data/
 *.db-shm
 .env
 *.tsbuildinfo
+.md
