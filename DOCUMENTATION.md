@@ -15,6 +15,8 @@
 5. [Core Domain Algorithms (Study Reference)](#5-core-domain-algorithms-study-reference)
 6. [Concurrency & Multi-User Scaling Study Guide](#6-concurrency--multi-user-scaling-study-guide)
 7. [Development, Testing & Maintenance Runbook](#7-development-testing--maintenance-runbook)
+8. [Shipped Implementation Summary (Phase 1 + Phase 2)](#8-shipped-implementation-summary-phase-1--phase-2)
+9. [Container Deployment, Backup & Refactor Summary](#9-container-deployment-backup--refactor-summary)
 
 ---
 
@@ -528,3 +530,73 @@ npm run build # Builds client/dist and server/dist
 - `npm.cmd test`: **92/92 passing** (`client`: 4 files, 37 passed; `server`: 1 file, 55 passed).
 - `npm.cmd run build`: Client (`tsc -b && vite build`, 58 modules, `454.19 kB` JS / `139.31 kB` gzipped) and Server (`tsc`) clean.
 - Strict Fair-Play Boundary confirmed: `LogGamePage.tsx` and `AuthPage.tsx` have zero Stockfish/`analyzer`/Worker imports.
+
+---
+
+## 9. Container Deployment, Backup & Refactor Summary
+
+### 9.1 Updated File Map (Refactor & Packaging)
+
+- **Shared API Contract**: `shared/types.d.ts` serves as the single source of truth for domain and API types imported by both `client/src/types.ts` and `server/src/types.ts`.
+- **Decomposed `GameReviewPage`**: Extracted playback, engine review, and UI panels from `client/src/pages/GameReviewPage.tsx`:
+  - Hooks: `client/src/hooks/useGamePlayback.ts`, `client/src/hooks/useGameAnalysis.ts`.
+  - Components: `client/src/components/review/` (`EvalBar.tsx`, `PlayerBar.tsx`, `MovesListTab.tsx`, `GameInfoTab.tsx`, `OpeningTab.tsx`, `ReviewDock.tsx`, `constants.ts`, `constants.test.ts`).
+- **Split CSS Modules**: Replaced the monolithic `client/src/styles/global.css` with focused stylesheets under `client/src/styles/`: `base.css`, `archive.css`, `workspace.css`, `logger.css`, and `responsive.css` (alongside `tokens.css` and `auth.css`).
+- **Container & Config Files**: `.dockerignore` (recursive `**/` excludes for secrets, DBs, logs, keys, build caches), `Dockerfile` (multi-stage `node:24.21.0-slim`, non-root `USER node`, `/data` only owned by `node`, `--ignore-scripts` on prod deps, native Node `HEALTHCHECK` with `4s` timeout against `/api/health`, exec-form `CMD` for `SIGTERM` graceful shutdown), `docker-compose.yml` (`127.0.0.1` loopback port bind via `BIND_ADDRESS`, `read_only: true`, hardened `/tmp` `tmpfs`, `cap_drop: [ALL]`, `no-new-privileges:true`, `init: true`, memory/PID/log limits, `stop_grace_period: 15s`, persistent `nextmove_data:/data` volume), and `.env.example` (`NODE_ENV`, `BIND_ADDRESS`, `HOST`, `PORT`, `NEXTMOVE_DB_PATH`, `CORS_ORIGINS`, `TRUST_PROXY`).
+
+### 9.2 Docker Build & Compose Operations
+
+Copy `.env.example` to `.env`, set production values (`CORS_ORIGINS`, `TRUST_PROXY`), and manage the single-node deployment with Compose:
+
+```bash
+# Build image and start in background (container listens on 3001 internally; host maps ${BIND_ADDRESS:-127.0.0.1}:${PORT:-3001}:3001)
+docker compose up -d --build
+
+# Follow structured JSON server logs
+docker compose logs -f
+
+# Stop and remove container (named volume nextmove_data is preserved)
+docker compose down
+```
+
+### 9.3 Reverse Proxy Requirements
+
+Place Next Move behind a TLS-terminating reverse proxy (e.g., Caddy, Nginx, or Cloudflare):
+
+- **TLS termination**: Required in production so `Secure` session cookies and `Strict-Transport-Security` headers operate correctly.
+- **Compression**: Enable **Brotli/Gzip** compression for static assets, especially the ~`7.28 MB` `stockfish-17.1-lite-single-03e3232.wasm` binary (served by Express with `Cache-Control: public, max-age=31536000, immutable`).
+- **Environment config**: Keep `BIND_ADDRESS=127.0.0.1` (the default in `docker-compose.yml` and `.env.example`) when behind a same-host reverse proxy so plain HTTP is not exposed on `0.0.0.0`. Set `CORS_ORIGINS` to your exact HTTPS origin(s) (no `*` or `null`) and set `TRUST_PROXY=1` (or your proxy's IP/CIDR) so rate limiters read the real client IP.
+
+### 9.4 Online SQLite Backup (`VACUUM INTO`)
+
+Because the container root filesystem is mounted `read_only: true`, stage online backups inside the writable `/data` volume (same filesystem, avoids filling `/tmp` tmpfs), copy off-host, and remove the staging file. Plan for temporary disk usage of roughly **2x the database size** in `/data` while `VACUUM INTO` runs:
+
+```bash
+set -euo pipefail
+umask 077
+
+# Ensure the staging snapshot is removed even if backup or copy fails
+trap 'docker compose exec -T next-move rm -f /data/nextmove-backup.db' EXIT
+
+# Remove any prior staging copy first (VACUUM INTO fails if target exists)
+docker compose exec -T next-move rm -f /data/nextmove-backup.db
+
+# Create a consistent online snapshot without stopping the API server
+docker compose exec -T next-move node -e "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync('/data/nextmove.db'); try { db.exec('PRAGMA busy_timeout = 5000;'); db.exec(\"VACUUM INTO '/data/nextmove-backup.db'\"); } finally { db.close(); }"
+
+# Copy the snapshot off-host
+docker compose cp next-move:/data/nextmove-backup.db ./nextmove-backup.db
+```
+
+Verify copied backups periodically with `PRAGMA integrity_check;` and store them off-host with appropriate encryption/access controls.
+
+### 9.5 Rollback Procedure
+
+1. **Stop the current container**: Run `docker compose down` (preserves the `nextmove_data` volume).
+2. **Restore database (only if a schema change occurred)**: Copy the verified backup snapshot back into `/data/nextmove.db` inside `<project>_nextmove_data` (remove any stale `nextmove.db-wal` and `nextmove.db-shm` files first so an old WAL is not replayed over the restored database), ensuring `node:node` ownership:
+   ```bash
+   docker run --rm -v <project>_nextmove_data:/data -v "$PWD":/backup --entrypoint sh --user root next-move -c "rm -f /data/nextmove.db-wal /data/nextmove.db-shm && cp /backup/nextmove-backup.db /data/nextmove.db && chown node:node /data/nextmove.db"
+   ```
+   *(Replace `<project>` with your Compose project name from `docker volume ls` and `next-move` with your built image name if tagged differently.)*
+3. **Redeploy previous version**: Check out the prior git commit or pinned image tag and run `docker compose up -d --build` (or `docker compose up -d` for a prebuilt image).
+4. **Verify health**: Confirm `GET /api/health` returns HTTP `200` with `{ "status": "ok", "app": "Next Move", "db": "ok" }`.
