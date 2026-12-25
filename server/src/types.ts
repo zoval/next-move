@@ -1,69 +1,30 @@
-export type GameSource = 'chesscom' | 'manual';
+import type {
+  AuthUser,
+  GameRecord,
+  GameResult,
+  GameSource,
+  GameSummaryRecord,
+  MoveAnalysisRecord,
+  MoveClassification,
+  PaginatedGamesResponse,
+  SaveAnalysisInput,
+  SaveManualGameInput,
+  SyncChessComResult,
+} from '../../shared/types.js';
 
-export type GameResult = '1-0' | '0-1' | '1/2-1/2';
-
-export type MoveClassification =
-  | 'book'
-  | 'great'
-  | 'best'
-  | 'excellent'
-  | 'good'
-  | 'inaccuracy'
-  | 'mistake'
-  | 'blunder';
-
-export interface GameRecord {
-  id: number;
-  source: GameSource;
-  external_url: string | null;
-  white_player: string;
-  black_player: string;
-  white_rating: number | null;
-  black_rating: number | null;
-  result: GameResult;
-  time_control: string | null;
-  time_class: string | null;
-  played_at: string;
-  pgn: string;
-  status: 'completed';
-  white_accuracy: number | null;
-  black_accuracy: number | null;
-  analyzed_at: string | null;
-  created_at: string;
-}
-
-export interface MoveAnalysisRecord {
-  id?: number;
-  game_id?: number;
-  ply: number;
-  san: string;
-  uci: string;
-  side: 'w' | 'b';
-  classification: MoveClassification;
-  eval_cp: number | null;
-  eval_mate: number | null;
-  win_prob_loss: number;
-  accuracy: number;
-}
-
-export interface SaveManualGameInput {
-  whitePlayer: string;
-  blackPlayer: string;
-  whiteRating?: number | null;
-  blackRating?: number | null;
-  result: GameResult;
-  timeControl?: string | null;
-  playedAt?: string;
-  pgn: string;
-}
-
-export interface SaveAnalysisInput {
-  whiteAccuracy: number;
-  blackAccuracy: number;
-  moves: MoveAnalysisRecord[];
-}
-
-export type GameSummaryRecord = Omit<GameRecord, 'pgn'>;
+export type {
+  AuthUser,
+  GameRecord,
+  GameResult,
+  GameSource,
+  GameSummaryRecord,
+  MoveAnalysisRecord,
+  MoveClassification,
+  PaginatedGamesResponse,
+  SaveAnalysisInput,
+  SaveManualGameInput,
+  SyncChessComResult,
+};
 
 export interface ListGamesCursor {
   playedAt: string;
@@ -78,11 +39,7 @@ export interface ListGamesFilter {
   cursor?: ListGamesCursor | null;
 }
 
-export interface PaginatedGamesResult {
-  games: GameSummaryRecord[];
-  nextCursor: string | null;
-  hasMore: boolean;
-}
+export type PaginatedGamesResult = PaginatedGamesResponse;
 
 export interface InsertGameParams {
   source: GameSource;
@@ -104,11 +61,7 @@ export interface InsertChessComResult {
   importedGames: GameSummaryRecord[];
 }
 
-export interface PublicUser {
-  id: string;
-  username: string;
-  created_at: string;
-}
+export type PublicUser = AuthUser;
 
 export interface UserRecord extends PublicUser {
   username_lower: string;
