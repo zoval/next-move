@@ -52,7 +52,8 @@ export function parseClkTimestamp(clk: string): number | null {
 export function parsePgnClocks(
   pgn: string,
   totalPlies: number,
-  timeControl?: string | null
+  timeControl?: string | null,
+  startsWithBlack = false
 ): {
   hasClocks: boolean;
   initialSeconds: number | null;
@@ -86,7 +87,7 @@ export function parsePgnClocks(
   for (let ply = 0; ply < totalPlies; ply++) {
     const rawClk = clkMatches[ply]?.[1];
     const remaining = rawClk ? parseClkTimestamp(rawClk) : null;
-    const isWhite = ply % 2 === 0;
+    const isWhite = startsWithBlack ? ply % 2 === 1 : ply % 2 === 0;
     const prev = isWhite ? prevWhite : prevBlack;
 
     let spent: number | null = null;
