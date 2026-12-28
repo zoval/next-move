@@ -7,4 +7,14 @@ server/data/
 *.db-shm
 .env
 *.tsbuildinfo
-.md
+SESSION_CONTEXT.md
+.env.*
+!.env.example
+data/
+backups/
+*.sqlite
+*.sqlite3
+*.log
+*.pem
+*.key
+coverage/
