@@ -9,6 +9,7 @@ const DEFAULT_DEV_ORIGINS = [
   'http://127.0.0.1:3001',
 ];
 
+// 'wasm-unsafe-eval' allows Stockfish WASM compilation in Web Workers without enabling JS 'unsafe-eval'.
 const CSP_HEADER = [
   "default-src 'self'",
   "script-src 'self' 'wasm-unsafe-eval'",
@@ -78,6 +79,7 @@ export function buildAllowedOriginSet(
     allowedOrigins ??
     (process.env.CORS_ORIGINS ? process.env.CORS_ORIGINS.split(',') : []);
 
+  // Drop wildcard '*' and 'null' origins to prevent sandboxed-iframe or file-origin bypasses.
   const sanitized = rawOrigins
     .map((origin) => origin.trim())
     .filter(

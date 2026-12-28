@@ -1,4 +1,6 @@
 import type { GameResult, InsertGameParams } from '../types.js';
+import { createBoundedSemaphore } from '../utils/semaphore.js';
+import { MAX_PGN_BYTES, USERNAME_RE } from '../validation.js';
 
 interface ChessComPlayer {
   username?: string;
@@ -31,7 +33,6 @@ const PAST_MONTH_TTL_MS = 600_000;
 const NEGATIVE_CACHE_TTL_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
-const MAX_PGN_BYTES = 65_536;
 const MAX_OUTBOUND_CONCURRENCY = 2;
 const MAX_QUEUE_LENGTH = 20;
 const MAX_GAMES_PER_ARCHIVE = 2_000;
@@ -49,35 +50,15 @@ export class ChessComServiceError extends Error {
 const cache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<InsertGameParams[]>>();
 
-let activeOutbound = 0;
-const waitQueue: Array<() => void> = [];
-
-function acquireSlot(): Promise<void> {
-  if (activeOutbound < MAX_OUTBOUND_CONCURRENCY) {
-    activeOutbound += 1;
-    return Promise.resolve();
-  }
-  if (waitQueue.length >= MAX_QUEUE_LENGTH) {
-    return Promise.reject(
-      new ChessComServiceError(
-        'Chess.com sync queue is busy. Please try again shortly.',
-        503
-      )
-    );
-  }
-  return new Promise<void>((resolve) => {
-    waitQueue.push(resolve);
-  });
-}
-
-function releaseSlot(): void {
-  const next = waitQueue.shift();
-  if (next) {
-    next();
-  } else if (activeOutbound > 0) {
-    activeOutbound -= 1;
-  }
-}
+const outboundSemaphore = createBoundedSemaphore({
+  maxConcurrent: MAX_OUTBOUND_CONCURRENCY,
+  maxQueue: MAX_QUEUE_LENGTH,
+  createOverflowError: () =>
+    new ChessComServiceError(
+      'Chess.com sync queue is busy. Please try again shortly.',
+      503
+    ),
+});
 
 function getCacheEntry(key: string): CacheEntry | null {
   const entry = cache.get(key);
@@ -221,8 +202,7 @@ async function fetchArchiveUncached(
 ): Promise<InsertGameParams[]> {
   const url = `https://api.chess.com/pub/player/${encodeURIComponent(cleanUser)}/games/${year}/${mm}`;
 
-  await acquireSlot();
-  try {
+  return outboundSemaphore.run(async () => {
     let response: Response;
     let bodyText: string;
 
@@ -236,6 +216,7 @@ async function fetchArchiveUncached(
       });
 
       if (response.status === 404) {
+        // Negative-cache 404s briefly to dampen typo floods; never cache 429 or 5xx responses.
         void response.body?.cancel().catch(() => {});
         const message = `No Chess.com archive found for "${cleanUser}" in ${year}-${mm}. Check the username or try another month.`;
         setCacheEntry(cacheKey, {
@@ -293,7 +274,6 @@ async function fetchArchiveUncached(
       if (parsed.length >= MAX_GAMES_PER_ARCHIVE) break;
       if (!rawGame || typeof rawGame !== 'object') continue;
       const g = rawGame as ChessComGame;
-      // Only standard chess games with a complete PGN, valid HTTPS chess.com URL, and finished result
       if (g.rules && g.rules !== 'chess') continue;
       if (typeof g.pgn !== 'string' || typeof g.url !== 'string' || !g.pgn || !g.url) continue;
       if (Buffer.byteLength(g.pgn, 'utf8') > MAX_PGN_BYTES) continue;
@@ -333,9 +313,7 @@ async function fetchArchiveUncached(
     });
 
     return parsed;
-  } finally {
-    releaseSlot();
-  }
+  });
 }
 
 export async function fetchChessComMonthlyGames(
@@ -344,7 +322,7 @@ export async function fetchChessComMonthlyGames(
   month: number
 ): Promise<InsertGameParams[]> {
   const cleanUser = username.trim().toLowerCase();
-  if (!cleanUser || !/^[a-z0-9_-]{2,40}$/i.test(cleanUser)) {
+  if (!cleanUser || !USERNAME_RE.test(cleanUser)) {
     throw new ChessComServiceError('Please enter a valid Chess.com username.', 400);
   }
 
@@ -359,6 +337,7 @@ export async function fetchChessComMonthlyGames(
     return cached.games;
   }
 
+  // Coalesce identical requests before acquiring an outbound semaphore slot so bursts share one fetch.
   const existing = inFlight.get(cacheKey);
   if (existing) {
     return existing;

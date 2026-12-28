@@ -9,7 +9,7 @@ import { NextMoveDB } from './db.js';
 import { createApp } from './app.js';
 import { hashSessionToken } from './auth/session.js';
 import { clearChessComCache } from './services/chessComService.js';
-import type { MoveAnalysisRecord, PublicUser } from './types.js';
+import type { AuthUser, MoveAnalysisRecord } from './types.js';
 
 const SAMPLE_PGN = '1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 1-0';
 
@@ -53,11 +53,11 @@ async function registerTestUser(
   app: Express,
   username: string,
   password = 'securepassword123'
-): Promise<{ user: PublicUser; cookie: string }> {
+): Promise<{ user: AuthUser; cookie: string }> {
   const res = await request(app).post('/api/auth/register').send({ username, password });
   expect(res.status).toBe(201);
   const cookie = getSessionCookieHeader(res).split(';')[0];
-  return { user: res.body.user as PublicUser, cookie };
+  return { user: res.body.user as AuthUser, cookie };
 }
 
 describe('Next Move Express API + SQLite', () => {
@@ -2342,6 +2342,16 @@ describe('Next Move Express API + SQLite', () => {
         await migratedDb.close();
         fs.rmSync(tempDir, { recursive: true, force: true });
       }
+    });
+
+    it('returns 503 degraded JSON when db.ping rejects inside /api/health', async () => {
+      const pingSpy = vi.spyOn(db, 'ping').mockRejectedValueOnce(new Error('db offline'));
+      const app = createApp(db);
+
+      const res = await request(app).get('/api/health');
+      expect(res.status).toBe(503);
+      expect(res.body).toEqual({ status: 'degraded', app: 'Next Move', db: 'error' });
+      expect(pingSpy).toHaveBeenCalledTimes(1);
     });
   });
 });

@@ -1,13 +1,6 @@
 import crypto from 'node:crypto';
-import express, {
-  Router,
-  type NextFunction,
-  type Request,
-  type RequestHandler,
-  type Response,
-} from 'express';
+import express, { Router, type Request, type Response } from 'express';
 import {
-  ScryptBusyError,
   dummyVerifyPassword,
   hashPassword,
   verifyPassword,
@@ -21,9 +14,10 @@ import {
   serializeSessionCookie,
 } from '../auth/session.js';
 import { resolveSessionUser } from '../middleware/auth.js';
+import { asyncHandler, noopMiddleware } from '../middleware/http.js';
 import { createRateLimiter } from '../middleware/rateLimit.js';
 import type { AuthRepository } from '../types.js';
-import { ValidationError, validateAuthInput } from '../validation.js';
+import { validateAuthInput } from '../validation.js';
 
 export interface AuthRouterOptions {
   isProduction?: boolean;
@@ -34,22 +28,28 @@ export interface AuthRouterOptions {
   };
 }
 
-const noopMiddleware: RequestHandler = (_req, _res, next) => {
-  next();
-};
+async function issueUserSession(
+  db: AuthRepository,
+  req: Request,
+  res: Response,
+  userId: string,
+  isProduction: boolean
+): Promise<void> {
+  // Revoke any pre-existing session cookie before rotation to prevent fixation and orphaned rows.
+  const oldToken = readSessionTokenFromHeader(req.headers.cookie);
+  if (oldToken) {
+    await db.deleteSession(hashSessionToken(oldToken));
+  }
 
-function asyncHandler(
-  fn: (req: Request, res: Response, next: NextFunction) => Promise<void>
-): RequestHandler {
-  return (req, res, next) => {
-    Promise.resolve(fn(req, res, next)).catch((err: unknown) => {
-      if (err instanceof ValidationError || err instanceof ScryptBusyError) {
-        res.status(err.statusCode).json({ error: err.message });
-        return;
-      }
-      next(err);
-    });
-  };
+  const token = generateSessionToken();
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+  await db.createSession({
+    tokenHash: hashSessionToken(token),
+    userId,
+    expiresAt,
+  });
+
+  res.setHeader('Set-Cookie', serializeSessionCookie(token, isProduction));
 }
 
 export function createAuthRouter(
@@ -96,20 +96,7 @@ export function createAuthRouter(
         return;
       }
 
-      const oldToken = readSessionTokenFromHeader(req.headers.cookie);
-      if (oldToken) {
-        await db.deleteSession(hashSessionToken(oldToken));
-      }
-
-      const token = generateSessionToken();
-      const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
-      await db.createSession({
-        tokenHash: hashSessionToken(token),
-        userId: user.id,
-        expiresAt,
-      });
-
-      res.setHeader('Set-Cookie', serializeSessionCookie(token, isProduction));
+      await issueUserSession(db, req, res, user.id, isProduction);
       res.status(201).json({ user });
     })
   );
@@ -134,20 +121,7 @@ export function createAuthRouter(
         return;
       }
 
-      const oldToken = readSessionTokenFromHeader(req.headers.cookie);
-      if (oldToken) {
-        await db.deleteSession(hashSessionToken(oldToken));
-      }
-
-      const token = generateSessionToken();
-      const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
-      await db.createSession({
-        tokenHash: hashSessionToken(token),
-        userId: existing.id,
-        expiresAt,
-      });
-
-      res.setHeader('Set-Cookie', serializeSessionCookie(token, isProduction));
+      await issueUserSession(db, req, res, existing.id, isProduction);
       res.status(200).json({
         user: {
           id: existing.id,

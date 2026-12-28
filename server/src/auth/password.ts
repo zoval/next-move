@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { createBoundedSemaphore } from '../utils/semaphore.js';
 
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
@@ -20,30 +21,12 @@ export class ScryptBusyError extends Error {
   }
 }
 
-let activeScrypt = 0;
-const scryptWaitQueue: Array<() => void> = [];
-
-async function acquireScryptSlot(): Promise<void> {
-  if (activeScrypt < MAX_CONCURRENT_SCRYPT) {
-    activeScrypt += 1;
-    return;
-  }
-  if (scryptWaitQueue.length >= MAX_SCRYPT_QUEUE) {
-    throw new ScryptBusyError();
-  }
-  await new Promise<void>((resolve) => {
-    scryptWaitQueue.push(resolve);
-  });
-}
-
-function releaseScryptSlot(): void {
-  const next = scryptWaitQueue.shift();
-  if (next) {
-    next();
-  } else {
-    activeScrypt -= 1;
-  }
-}
+// Cap concurrent scrypt derivations so auth bursts do not starve libuv's 4-thread pool or exceed 2 * 64 MiB.
+const scryptSemaphore = createBoundedSemaphore({
+  maxConcurrent: MAX_CONCURRENT_SCRYPT,
+  maxQueue: MAX_SCRYPT_QUEUE,
+  createOverflowError: () => new ScryptBusyError(),
+});
 
 async function scryptAsync(
   password: string,
@@ -51,20 +34,18 @@ async function scryptAsync(
   keylen: number,
   options: crypto.ScryptOptions
 ): Promise<Buffer> {
-  await acquireScryptSlot();
-  try {
-    return await new Promise<Buffer>((resolve, reject) => {
-      crypto.scrypt(password, salt, keylen, options, (err, derivedKey) => {
-        if (err) {
-          reject(err);
-          return;
-        }
-        resolve(derivedKey);
-      });
-    });
-  } finally {
-    releaseScryptSlot();
-  }
+  return scryptSemaphore.run(
+    () =>
+      new Promise<Buffer>((resolve, reject) => {
+        crypto.scrypt(password, salt, keylen, options, (err, derivedKey) => {
+          if (err) {
+            reject(err);
+            return;
+          }
+          resolve(derivedKey);
+        });
+      })
+  );
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -113,6 +94,7 @@ export async function verifyPassword(
   const r = Number(rStr);
   const p = Number(pStr);
 
+  // Cap parsed cost parameters so tampered database hashes cannot trigger CPU or memory exhaustion.
   if (
     !Number.isSafeInteger(N) ||
     !Number.isSafeInteger(r) ||
@@ -174,6 +156,7 @@ function getDummyPasswordHash(): Promise<string> {
   return dummyPasswordHashPromise;
 }
 
+// Run full scrypt against a random hash for missing or disabled accounts to equalize login timing.
 export async function dummyVerifyPassword(password: string): Promise<void> {
   const dummyHash = await getDummyPasswordHash();
   await verifyPassword(password, dummyHash);

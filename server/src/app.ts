@@ -6,6 +6,7 @@ import express, {
   type Response,
 } from 'express';
 import { csrfOriginCheck, requireAuth } from './middleware/auth.js';
+import { asyncHandler, hasHttpStatusCode } from './middleware/http.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
 import {
   buildCorsMiddleware,
@@ -15,7 +16,6 @@ import {
 import { createAuthRouter } from './routes/auth.js';
 import { createGamesRouter } from './routes/games.js';
 import type { AppRepository } from './types.js';
-import { ValidationError } from './validation.js';
 
 export interface CreateAppOptions {
   corsOrigins?: string[];
@@ -54,18 +54,21 @@ export function createApp(
 
   app.use('/api', csrfOriginCheck(options.corsOrigins, isProduction));
 
-  app.get('/api/health', async (_req, res) => {
-    try {
-      const ok = await db.ping();
-      if (!ok) {
+  app.get(
+    '/api/health',
+    asyncHandler(async (_req, res) => {
+      try {
+        const ok = await db.ping();
+        if (!ok) {
+          res.status(503).json({ status: 'degraded', app: 'Next Move', db: 'error' });
+          return;
+        }
+        res.status(200).json({ status: 'ok', app: 'Next Move', db: 'ok' });
+      } catch {
         res.status(503).json({ status: 'degraded', app: 'Next Move', db: 'error' });
-        return;
       }
-      res.status(200).json({ status: 'ok', app: 'Next Move', db: 'ok' });
-    } catch {
-      res.status(503).json({ status: 'degraded', app: 'Next Move', db: 'error' });
-    }
-  });
+    })
+  );
 
   if (options.rateLimits?.enabled !== false) {
     const windowMs = options.rateLimits?.windowMs ?? 60_000;
@@ -90,7 +93,6 @@ export function createApp(
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
-  // Serve built client assets in production
   const clientDistPath = path.resolve(import.meta.dirname, '..', '..', 'client', 'dist');
   if (fs.existsSync(clientDistPath)) {
     const immutableStaticOptions = {
@@ -109,6 +111,7 @@ export function createApp(
       '/stockfish',
       express.static(path.join(clientDistPath, 'stockfish'), immutableStaticOptions)
     );
+    // Return 404 for missing hashed assets or WASM files instead of falling through to SPA index.html.
     app.use(['/assets', '/stockfish'], (_req, res) => {
       res.status(404).end();
     });
@@ -130,7 +133,6 @@ export function createApp(
     });
   }
 
-  // Global JSON error handler
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (res.headersSent) {
       next(err);
@@ -151,8 +153,8 @@ export function createApp(
       return;
     }
 
-    if (err instanceof ValidationError) {
-      res.status(400).json({ error: err.message });
+    if (hasHttpStatusCode(err)) {
+      res.status(err.statusCode).json({ error: err.message });
       return;
     }
 

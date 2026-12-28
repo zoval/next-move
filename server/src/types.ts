@@ -39,8 +39,6 @@ export interface ListGamesFilter {
   cursor?: ListGamesCursor | null;
 }
 
-export type PaginatedGamesResult = PaginatedGamesResponse;
-
 export interface InsertGameParams {
   source: GameSource;
   external_url: string | null;
@@ -61,9 +59,7 @@ export interface InsertChessComResult {
   importedGames: GameSummaryRecord[];
 }
 
-export type PublicUser = AuthUser;
-
-export interface UserRecord extends PublicUser {
+export interface UserRecord extends AuthUser {
   username_lower: string;
   password_hash: string;
 }
@@ -74,20 +70,20 @@ export interface AuthRepository {
     username: string;
     usernameLower: string;
     passwordHash: string;
-  }): Promise<PublicUser | null>;
+  }): Promise<AuthUser | null>;
   findUserByUsername(usernameLower: string): Promise<UserRecord | null>;
   createSession(input: {
     tokenHash: string;
     userId: string;
     expiresAt: string;
   }): Promise<void>;
-  findSessionUser(tokenHash: string): Promise<PublicUser | null>;
+  findSessionUser(tokenHash: string): Promise<AuthUser | null>;
   deleteSession(tokenHash: string): Promise<void>;
   purgeExpiredSessions(): Promise<number>;
 }
 
 export interface GameRepository {
-  listGames(userId: string, filter?: ListGamesFilter): Promise<PaginatedGamesResult>;
+  listGames(userId: string, filter?: ListGamesFilter): Promise<PaginatedGamesResponse>;
   getGameById(
     userId: string,
     id: number

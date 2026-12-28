@@ -1,18 +1,9 @@
-import express, {
-  Router,
-  type NextFunction,
-  type Request,
-  type RequestHandler,
-  type Response,
-} from 'express';
+import express, { Router, type Response } from 'express';
+import { asyncHandler, noopMiddleware } from '../middleware/http.js';
 import { createRateLimiter } from '../middleware/rateLimit.js';
+import { fetchChessComMonthlyGames } from '../services/chessComService.js';
+import type { AuthUser, GameRepository } from '../types.js';
 import {
-  ChessComServiceError,
-  fetchChessComMonthlyGames,
-} from '../services/chessComService.js';
-import type { GameRepository, PublicUser } from '../types.js';
-import {
-  ValidationError,
   parseListQuery,
   parsePositiveIntId,
   validateAnalysisInput,
@@ -29,10 +20,6 @@ export interface GamesRouterOptions {
   };
 }
 
-const noopMiddleware: RequestHandler = (_req, _res, next) => {
-  next();
-};
-
 class UnauthorizedError extends Error {
   public readonly statusCode = 401;
 
@@ -42,46 +29,12 @@ class UnauthorizedError extends Error {
   }
 }
 
-function getAuthenticatedUser(res: Response): PublicUser {
-  const user = res.locals.user as PublicUser | undefined;
+function getAuthenticatedUser(res: Response): AuthUser {
+  const user = res.locals.user as AuthUser | undefined;
   if (!user || typeof user.id !== 'string' || user.id.length === 0) {
     throw new UnauthorizedError();
   }
   return user;
-}
-
-function handleRouteError(err: unknown, res: Response, next: NextFunction): void {
-  if (err instanceof UnauthorizedError) {
-    res.status(err.statusCode).json({ error: err.message });
-    return;
-  }
-  if (err instanceof ValidationError) {
-    res.status(err.statusCode).json({ error: err.message });
-    return;
-  }
-  if (err instanceof ChessComServiceError) {
-    res.status(err.statusCode).json({ error: err.message });
-    return;
-  }
-  next(err);
-}
-
-function asyncHandler(
-  fn: (req: Request, res: Response, next: NextFunction) => Promise<void>
-): RequestHandler {
-  return (req, res, next) => {
-    Promise.resolve(fn(req, res, next)).catch((err: unknown) => {
-      handleRouteError(err, res, next);
-    });
-  };
-}
-
-function getParamId(req: Request): number {
-  const raw = req.params.id;
-  if (typeof raw !== 'string') {
-    throw new ValidationError('Invalid game ID.');
-  }
-  return parsePositiveIntId(raw);
 }
 
 export function createGamesRouter(
@@ -116,7 +69,7 @@ export function createGamesRouter(
     '/:id',
     asyncHandler(async (req, res) => {
       const user = getAuthenticatedUser(res);
-      const id = getParamId(req);
+      const id = parsePositiveIntId(req.params.id);
       const record = await db.getGameById(user.id, id);
       if (!record) {
         res.status(404).json({ error: 'Game not found.' });
@@ -177,7 +130,7 @@ export function createGamesRouter(
     express.json({ limit: '256kb' }),
     asyncHandler(async (req, res) => {
       const user = getAuthenticatedUser(res);
-      const id = getParamId(req);
+      const id = parsePositiveIntId(req.params.id);
       const payload = validateAnalysisInput(req.body);
       const updated = await db.saveAnalysis(user.id, id, payload);
 
@@ -195,7 +148,7 @@ export function createGamesRouter(
     writeLimiter,
     asyncHandler(async (req, res) => {
       const user = getAuthenticatedUser(res);
-      const id = getParamId(req);
+      const id = parsePositiveIntId(req.params.id);
       const deleted = await db.deleteGame(user.id, id);
       if (!deleted) {
         res.status(404).json({ error: 'Game not found.' });

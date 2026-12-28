@@ -10,6 +10,7 @@ function resolvePort(raw: string | undefined): number {
 }
 
 function resolveTrustProxy(raw: string | undefined): number | string[] | undefined {
+  // Reject boolean strings because Express trust proxy=true trusts spoofed X-Forwarded-For headers.
   const trimmed = raw?.trim();
   if (!trimmed || trimmed === 'true' || trimmed === 'false') {
     return undefined;
@@ -58,6 +59,7 @@ server.on('error', (err) => {
   process.exit(1);
 });
 
+// Exceed typical 60s proxy idle timeouts, and keep headersTimeout above keepAliveTimeout to avoid socket races.
 server.keepAliveTimeout = 65_000;
 server.headersTimeout = 66_000;
 server.requestTimeout = 30_000;

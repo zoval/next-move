@@ -17,6 +17,7 @@ export function hashSessionToken(token: string): string {
 export function parseCookieHeader(
   cookieHeader: string | undefined
 ): Record<string, string> {
+  // Null-prototype map and reserved-key guard block prototype pollution; MAX_COOKIE_PAIRS caps header bombs.
   const result: Record<string, string> = Object.create(null);
   if (!cookieHeader) {
     return result;
@@ -40,6 +41,7 @@ export function parseCookieHeader(
       continue;
     }
 
+    // Keep the first matching cookie (RFC 6265 precedence) to block cookie-shadowing fixation.
     if (key in result) {
       continue;
     }

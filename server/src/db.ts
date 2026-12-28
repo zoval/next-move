@@ -3,25 +3,50 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   AppRepository,
+  AuthUser,
   GameRecord,
   GameSummaryRecord,
   InsertChessComResult,
   InsertGameParams,
   ListGamesFilter,
   MoveAnalysisRecord,
-  PaginatedGamesResult,
-  PublicUser,
+  PaginatedGamesResponse,
   SaveAnalysisInput,
   UserRecord,
 } from './types.js';
 
-export type { InsertGameParams, ListGamesFilter };
-
-const GAME_FULL_COLUMNS =
-  'id, source, external_url, white_player, black_player, white_rating, black_rating, result, time_control, time_class, played_at, pgn, status, white_accuracy, black_accuracy, analyzed_at, created_at';
-
 const GAME_SUMMARY_COLUMNS =
   'id, source, external_url, white_player, black_player, white_rating, black_rating, result, time_control, time_class, played_at, status, white_accuracy, black_accuracy, analyzed_at, created_at';
+
+const GAME_FULL_COLUMNS = `${GAME_SUMMARY_COLUMNS}, pgn`;
+
+function buildGamesTableDdl(tableName: 'games' | 'games_new', ifNotExists: boolean): string {
+  const clause = ifNotExists ? 'IF NOT EXISTS ' : '';
+  return `
+    CREATE TABLE ${clause}${tableName} (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL,
+      source TEXT NOT NULL CHECK (source IN ('chesscom', 'manual')),
+      external_url TEXT,
+      white_player TEXT NOT NULL,
+      black_player TEXT NOT NULL,
+      white_rating INTEGER,
+      black_rating INTEGER,
+      result TEXT NOT NULL CHECK (result IN ('1-0', '0-1', '1/2-1/2')),
+      time_control TEXT,
+      time_class TEXT,
+      played_at TEXT NOT NULL,
+      pgn TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'completed' CHECK (status = 'completed'),
+      white_accuracy REAL,
+      black_accuracy REAL,
+      analyzed_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, external_url),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+  `;
+}
 
 function encodeCursor(playedAt: string, id: number): string {
   return Buffer.from(JSON.stringify({ p: playedAt, i: id }), 'utf8').toString('base64url');
@@ -44,11 +69,29 @@ export class NextMoveDB implements AppRepository {
     }
 
     this.db = new DatabaseSync(resolvedPath);
+    // Set busy_timeout before WAL so mode switching waits on locks; synchronous=NORMAL is durable under WAL.
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.db.exec('PRAGMA busy_timeout = 5000;');
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.initSchema();
+  }
+
+  // Acquire the write lock upfront to avoid deferred read-to-write SQLITE_BUSY deadlocks.
+  private withImmediateTransaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback failure when transaction is already inactive.
+      }
+      throw err;
+    }
   }
 
   private initSchema(): void {
@@ -88,28 +131,7 @@ export class NextMoveDB implements AppRepository {
     }
 
     this.db.exec(`
-      CREATE TABLE IF NOT EXISTS games (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        source TEXT NOT NULL CHECK (source IN ('chesscom', 'manual')),
-        external_url TEXT,
-        white_player TEXT NOT NULL,
-        black_player TEXT NOT NULL,
-        white_rating INTEGER,
-        black_rating INTEGER,
-        result TEXT NOT NULL CHECK (result IN ('1-0', '0-1', '1/2-1/2')),
-        time_control TEXT,
-        time_class TEXT,
-        played_at TEXT NOT NULL,
-        pgn TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'completed' CHECK (status = 'completed'),
-        white_accuracy REAL,
-        black_accuracy REAL,
-        analyzed_at TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        UNIQUE(user_id, external_url),
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-      );
+      ${buildGamesTableDdl('games', true)}
 
       CREATE TABLE IF NOT EXISTS move_analyses (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -137,81 +159,51 @@ export class NextMoveDB implements AppRepository {
       CREATE INDEX IF NOT EXISTS idx_games_user_source_played_at ON games(user_id, source, played_at DESC, id DESC);
     `);
 
-    this.db
-      .prepare('DELETE FROM sessions WHERE expires_at <= ?')
-      .run(new Date().toISOString());
+    void this.purgeExpiredSessions();
   }
 
   private migrateLegacyGamesToMultiTenant(): void {
+    // SQLite ignores PRAGMA foreign_keys mutations inside an open transaction.
     this.db.exec('PRAGMA foreign_keys = OFF;');
     try {
-      this.db.exec('BEGIN IMMEDIATE');
-      const countRow = this.db
-        .prepare('SELECT COUNT(*) AS count FROM games')
-        .get() as { count: number };
+      this.withImmediateTransaction(() => {
+        const countRow = this.db
+          .prepare('SELECT COUNT(*) AS count FROM games')
+          .get() as { count: number };
 
-      if (Number(countRow.count) > 0) {
-        this.db
-          .prepare(
-            "INSERT OR IGNORE INTO users (id, username, username_lower, password_hash) VALUES ('legacy-local', 'legacy', 'legacy', '!disabled')"
+        if (Number(countRow.count) > 0) {
+          this.db
+            .prepare(
+              "INSERT OR IGNORE INTO users (id, username, username_lower, password_hash) VALUES ('legacy-local', 'legacy', 'legacy', '!disabled')"
+            )
+            .run();
+        }
+
+        this.db.exec(`
+          ${buildGamesTableDdl('games_new', false)}
+
+          INSERT INTO games_new (
+            id, user_id, source, external_url, white_player, black_player,
+            white_rating, black_rating, result, time_control, time_class,
+            played_at, pgn, status, white_accuracy, black_accuracy,
+            analyzed_at, created_at
           )
-          .run();
-      }
+          SELECT
+            id, 'legacy-local', source, external_url, white_player, black_player,
+            white_rating, black_rating, result, time_control, time_class,
+            played_at, pgn, status, white_accuracy, black_accuracy,
+            analyzed_at, created_at
+          FROM games;
 
-      this.db.exec(`
-        CREATE TABLE games_new (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          user_id TEXT NOT NULL,
-          source TEXT NOT NULL CHECK (source IN ('chesscom', 'manual')),
-          external_url TEXT,
-          white_player TEXT NOT NULL,
-          black_player TEXT NOT NULL,
-          white_rating INTEGER,
-          black_rating INTEGER,
-          result TEXT NOT NULL CHECK (result IN ('1-0', '0-1', '1/2-1/2')),
-          time_control TEXT,
-          time_class TEXT,
-          played_at TEXT NOT NULL,
-          pgn TEXT NOT NULL,
-          status TEXT NOT NULL DEFAULT 'completed' CHECK (status = 'completed'),
-          white_accuracy REAL,
-          black_accuracy REAL,
-          analyzed_at TEXT,
-          created_at TEXT NOT NULL DEFAULT (datetime('now')),
-          UNIQUE(user_id, external_url),
-          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-        );
+          DROP TABLE games;
+          ALTER TABLE games_new RENAME TO games;
+        `);
 
-        INSERT INTO games_new (
-          id, user_id, source, external_url, white_player, black_player,
-          white_rating, black_rating, result, time_control, time_class,
-          played_at, pgn, status, white_accuracy, black_accuracy,
-          analyzed_at, created_at
-        )
-        SELECT
-          id, 'legacy-local', source, external_url, white_player, black_player,
-          white_rating, black_rating, result, time_control, time_class,
-          played_at, pgn, status, white_accuracy, black_accuracy,
-          analyzed_at, created_at
-        FROM games;
-
-        DROP TABLE games;
-        ALTER TABLE games_new RENAME TO games;
-      `);
-
-      const violations = this.db.prepare('PRAGMA foreign_key_check').all();
-      if (violations.length > 0) {
-        throw new Error(`Legacy migration foreign key check failed (${violations.length} violations).`);
-      }
-
-      this.db.exec('COMMIT');
-    } catch (err) {
-      try {
-        this.db.exec('ROLLBACK');
-      } catch {
-        // Ignore rollback failure when transaction is already inactive.
-      }
-      throw err;
+        const violations = this.db.prepare('PRAGMA foreign_key_check').all();
+        if (violations.length > 0) {
+          throw new Error(`Legacy migration foreign key check failed (${violations.length} violations).`);
+        }
+      });
     } finally {
       this.db.exec('PRAGMA foreign_keys = ON;');
     }
@@ -222,7 +214,7 @@ export class NextMoveDB implements AppRepository {
     username: string;
     usernameLower: string;
     passwordHash: string;
-  }): Promise<PublicUser | null> {
+  }): Promise<AuthUser | null> {
     const stmt = this.db.prepare(`
       INSERT OR IGNORE INTO users (id, username, username_lower, password_hash)
       VALUES (?, ?, ?, ?)
@@ -233,15 +225,8 @@ export class NextMoveDB implements AppRepository {
       input.username,
       input.usernameLower,
       input.passwordHash
-    ) as unknown as PublicUser | undefined;
-    if (!row) {
-      return null;
-    }
-    return {
-      id: row.id,
-      username: row.username,
-      created_at: row.created_at,
-    };
+    ) as unknown as AuthUser | undefined;
+    return row ?? null;
   }
 
   async findUserByUsername(usernameLower: string): Promise<UserRecord | null> {
@@ -265,7 +250,7 @@ export class NextMoveDB implements AppRepository {
       .run(input.tokenHash, input.userId, input.expiresAt);
   }
 
-  async findSessionUser(tokenHash: string): Promise<PublicUser | null> {
+  async findSessionUser(tokenHash: string): Promise<AuthUser | null> {
     const row = this.db
       .prepare(`
         SELECT u.id, u.username, u.created_at, s.expires_at
@@ -273,12 +258,13 @@ export class NextMoveDB implements AppRepository {
         JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = ?
       `)
-      .get(tokenHash) as unknown as (PublicUser & { expires_at: string }) | undefined;
+      .get(tokenHash) as unknown as (AuthUser & { expires_at: string }) | undefined;
 
     if (!row) {
       return null;
     }
 
+    // sessions.expires_at stores ISO-8601 (T/Z), so compare with toISOString(), never SQLite datetime('now').
     if (row.expires_at <= new Date().toISOString()) {
       this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
       return null;
@@ -305,7 +291,7 @@ export class NextMoveDB implements AppRepository {
   async listGames(
     userId: string,
     filter: ListGamesFilter = {}
-  ): Promise<PaginatedGamesResult> {
+  ): Promise<PaginatedGamesResponse> {
     const rawLimit =
       typeof filter.limit === 'number' && Number.isFinite(filter.limit) ? filter.limit : 25;
     const limit = Math.min(100, Math.max(1, Math.trunc(rawLimit)));
@@ -409,12 +395,11 @@ export class NextMoveDB implements AppRepository {
       RETURNING ${GAME_SUMMARY_COLUMNS}
     `);
 
-    let importedCount = 0;
-    let skippedCount = 0;
-    const importedGames: GameSummaryRecord[] = [];
+    return this.withImmediateTransaction(() => {
+      let importedCount = 0;
+      let skippedCount = 0;
+      const importedGames: GameSummaryRecord[] = [];
 
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
       for (const g of games) {
         const saved = insertStmt.get(
           userId,
@@ -438,17 +423,9 @@ export class NextMoveDB implements AppRepository {
           skippedCount += 1;
         }
       }
-      this.db.exec('COMMIT');
-    } catch (err) {
-      try {
-        this.db.exec('ROLLBACK');
-      } catch {
-        // Ignore rollback failure when transaction is already inactive.
-      }
-      throw err;
-    }
 
-    return { importedCount, skippedCount, importedGames };
+      return { importedCount, skippedCount, importedGames };
+    });
   }
 
   async saveAnalysis(
@@ -478,13 +455,12 @@ export class NextMoveDB implements AppRepository {
       'SELECT * FROM move_analyses WHERE game_id = ? ORDER BY ply ASC'
     );
 
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.withImmediateTransaction(() => {
+      // Check ownership and completed status inside the write transaction to prevent TOCTOU races with DELETE.
       const existing = checkGame.get(gameId, userId) as
         | { id: number; status: string }
         | undefined;
       if (!existing || existing.status !== 'completed') {
-        this.db.exec('ROLLBACK');
         return null;
       }
 
@@ -507,20 +483,11 @@ export class NextMoveDB implements AppRepository {
 
       const game = selectGame.get(gameId, userId) as unknown as GameRecord | undefined;
       const analyses = selectAnalyses.all(gameId) as unknown as MoveAnalysisRecord[];
-      this.db.exec('COMMIT');
-
       if (!game) {
         return null;
       }
       return { game, analyses };
-    } catch (err) {
-      try {
-        this.db.exec('ROLLBACK');
-      } catch {
-        // Ignore rollback failure when transaction is already inactive.
-      }
-      throw err;
-    }
+    });
   }
 
   async deleteGame(userId: string, id: number): Promise<boolean> {
