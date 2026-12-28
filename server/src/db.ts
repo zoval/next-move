@@ -2,70 +2,136 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
+  AppRepository,
+  AuthUser,
   GameRecord,
-  GameSource,
+  GameSummaryRecord,
+  InsertChessComResult,
+  InsertGameParams,
+  ListGamesFilter,
   MoveAnalysisRecord,
+  PaginatedGamesResponse,
   SaveAnalysisInput,
+  UserRecord,
 } from './types.js';
 
-export interface InsertGameParams {
-  source: GameSource;
-  external_url: string | null;
-  white_player: string;
-  black_player: string;
-  white_rating: number | null;
-  black_rating: number | null;
-  result: '1-0' | '0-1' | '1/2-1/2';
-  time_control: string | null;
-  time_class: string | null;
-  played_at: string;
-  pgn: string;
+const GAME_SUMMARY_COLUMNS =
+  'id, source, external_url, white_player, black_player, white_rating, black_rating, result, time_control, time_class, played_at, status, white_accuracy, black_accuracy, analyzed_at, created_at';
+
+const GAME_FULL_COLUMNS = `${GAME_SUMMARY_COLUMNS}, pgn`;
+
+function buildGamesTableDdl(tableName: 'games' | 'games_new', ifNotExists: boolean): string {
+  const clause = ifNotExists ? 'IF NOT EXISTS ' : '';
+  return `
+    CREATE TABLE ${clause}${tableName} (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL,
+      source TEXT NOT NULL CHECK (source IN ('chesscom', 'manual')),
+      external_url TEXT,
+      white_player TEXT NOT NULL,
+      black_player TEXT NOT NULL,
+      white_rating INTEGER,
+      black_rating INTEGER,
+      result TEXT NOT NULL CHECK (result IN ('1-0', '0-1', '1/2-1/2')),
+      time_control TEXT,
+      time_class TEXT,
+      played_at TEXT NOT NULL,
+      pgn TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'completed' CHECK (status = 'completed'),
+      white_accuracy REAL,
+      black_accuracy REAL,
+      analyzed_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, external_url),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+  `;
 }
 
-export interface ListGamesFilter {
-  search?: string;
-  source?: string;
-  analyzed?: string;
+function encodeCursor(playedAt: string, id: number): string {
+  return Buffer.from(JSON.stringify({ p: playedAt, i: id }), 'utf8').toString('base64url');
 }
 
-export class NextMoveDB {
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
+export class NextMoveDB implements AppRepository {
   public readonly db: DatabaseSync;
+  private closed = false;
 
   constructor(dbPath?: string) {
     const resolvedPath =
-      dbPath ?? path.resolve(process.cwd(), 'data', 'nextmove.db');
+      dbPath ?? path.resolve(import.meta.dirname, '..', 'data', 'nextmove.db');
 
     if (resolvedPath !== ':memory:') {
       fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
     }
 
     this.db = new DatabaseSync(resolvedPath);
+    // Set busy_timeout before WAL so mode switching waits on locks; synchronous=NORMAL is durable under WAL.
     this.db.exec('PRAGMA foreign_keys = ON;');
+    this.db.exec('PRAGMA busy_timeout = 5000;');
     this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec('PRAGMA synchronous = NORMAL;');
     this.initSchema();
+  }
+
+  // Acquire the write lock upfront to avoid deferred read-to-write SQLITE_BUSY deadlocks.
+  private withImmediateTransaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback failure when transaction is already inactive.
+      }
+      throw err;
+    }
   }
 
   private initSchema(): void {
     this.db.exec(`
-      CREATE TABLE IF NOT EXISTS games (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        source TEXT NOT NULL CHECK (source IN ('chesscom', 'manual')),
-        external_url TEXT UNIQUE,
-        white_player TEXT NOT NULL,
-        black_player TEXT NOT NULL,
-        white_rating INTEGER,
-        black_rating INTEGER,
-        result TEXT NOT NULL CHECK (result IN ('1-0', '0-1', '1/2-1/2')),
-        time_control TEXT,
-        time_class TEXT,
-        played_at TEXT NOT NULL,
-        pgn TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'completed' CHECK (status = 'completed'),
-        white_accuracy REAL,
-        black_accuracy REAL,
-        analyzed_at TEXT,
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        username_lower TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
+
+      CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+      CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+    `);
+
+    const gamesTable = this.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'games'")
+      .get() as { name: string } | undefined;
+
+    if (gamesTable) {
+      const columns = this.db
+        .prepare('PRAGMA table_info(games)')
+        .all() as unknown as Array<{ name: string }>;
+      const hasUserId = columns.some((col) => col.name === 'user_id');
+      if (!hasUserId) {
+        this.migrateLegacyGamesToMultiTenant();
+      }
+    }
+
+    this.db.exec(`
+      ${buildGamesTableDdl('games', true)}
 
       CREATE TABLE IF NOT EXISTS move_analyses (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -85,18 +151,157 @@ export class NextMoveDB {
         FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
       );
 
-      CREATE INDEX IF NOT EXISTS idx_games_played_at ON games(played_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_move_analyses_game_id ON move_analyses(game_id, ply);
+      DROP INDEX IF EXISTS idx_move_analyses_game_id;
+      DROP INDEX IF EXISTS idx_games_played_at;
+      DROP INDEX IF EXISTS idx_games_played_at_id;
+      DROP INDEX IF EXISTS idx_games_source_played_at;
+      CREATE INDEX IF NOT EXISTS idx_games_user_played_at_id ON games(user_id, played_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_games_user_source_played_at ON games(user_id, source, played_at DESC, id DESC);
     `);
+
+    void this.purgeExpiredSessions();
   }
 
-  listGames(filter: ListGamesFilter = {}): GameRecord[] {
-    const clauses: string[] = [];
-    const params: (string | number)[] = [];
+  private migrateLegacyGamesToMultiTenant(): void {
+    // SQLite ignores PRAGMA foreign_keys mutations inside an open transaction.
+    this.db.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      this.withImmediateTransaction(() => {
+        const countRow = this.db
+          .prepare('SELECT COUNT(*) AS count FROM games')
+          .get() as { count: number };
+
+        if (Number(countRow.count) > 0) {
+          this.db
+            .prepare(
+              "INSERT OR IGNORE INTO users (id, username, username_lower, password_hash) VALUES ('legacy-local', 'legacy', 'legacy', '!disabled')"
+            )
+            .run();
+        }
+
+        this.db.exec(`
+          ${buildGamesTableDdl('games_new', false)}
+
+          INSERT INTO games_new (
+            id, user_id, source, external_url, white_player, black_player,
+            white_rating, black_rating, result, time_control, time_class,
+            played_at, pgn, status, white_accuracy, black_accuracy,
+            analyzed_at, created_at
+          )
+          SELECT
+            id, 'legacy-local', source, external_url, white_player, black_player,
+            white_rating, black_rating, result, time_control, time_class,
+            played_at, pgn, status, white_accuracy, black_accuracy,
+            analyzed_at, created_at
+          FROM games;
+
+          DROP TABLE games;
+          ALTER TABLE games_new RENAME TO games;
+        `);
+
+        const violations = this.db.prepare('PRAGMA foreign_key_check').all();
+        if (violations.length > 0) {
+          throw new Error(`Legacy migration foreign key check failed (${violations.length} violations).`);
+        }
+      });
+    } finally {
+      this.db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+
+  async createUser(input: {
+    id: string;
+    username: string;
+    usernameLower: string;
+    passwordHash: string;
+  }): Promise<AuthUser | null> {
+    const stmt = this.db.prepare(`
+      INSERT OR IGNORE INTO users (id, username, username_lower, password_hash)
+      VALUES (?, ?, ?, ?)
+      RETURNING id, username, created_at
+    `);
+    const row = stmt.get(
+      input.id,
+      input.username,
+      input.usernameLower,
+      input.passwordHash
+    ) as unknown as AuthUser | undefined;
+    return row ?? null;
+  }
+
+  async findUserByUsername(usernameLower: string): Promise<UserRecord | null> {
+    const row = this.db
+      .prepare(
+        'SELECT id, username, username_lower, password_hash, created_at FROM users WHERE username_lower = ?'
+      )
+      .get(usernameLower) as unknown as UserRecord | undefined;
+    return row ?? null;
+  }
+
+  async createSession(input: {
+    tokenHash: string;
+    userId: string;
+    expiresAt: string;
+  }): Promise<void> {
+    this.db
+      .prepare(
+        'INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)'
+      )
+      .run(input.tokenHash, input.userId, input.expiresAt);
+  }
+
+  async findSessionUser(tokenHash: string): Promise<AuthUser | null> {
+    const row = this.db
+      .prepare(`
+        SELECT u.id, u.username, u.created_at, s.expires_at
+        FROM sessions s
+        JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = ?
+      `)
+      .get(tokenHash) as unknown as (AuthUser & { expires_at: string }) | undefined;
+
+    if (!row) {
+      return null;
+    }
+
+    // sessions.expires_at stores ISO-8601 (T/Z), so compare with toISOString(), never SQLite datetime('now').
+    if (row.expires_at <= new Date().toISOString()) {
+      this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+      return null;
+    }
+
+    return {
+      id: row.id,
+      username: row.username,
+      created_at: row.created_at,
+    };
+  }
+
+  async deleteSession(tokenHash: string): Promise<void> {
+    this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+  }
+
+  async purgeExpiredSessions(): Promise<number> {
+    const info = this.db
+      .prepare('DELETE FROM sessions WHERE expires_at <= ?')
+      .run(new Date().toISOString());
+    return Number(info.changes);
+  }
+
+  async listGames(
+    userId: string,
+    filter: ListGamesFilter = {}
+  ): Promise<PaginatedGamesResponse> {
+    const rawLimit =
+      typeof filter.limit === 'number' && Number.isFinite(filter.limit) ? filter.limit : 25;
+    const limit = Math.min(100, Math.max(1, Math.trunc(rawLimit)));
+
+    const clauses: string[] = ['user_id = ?'];
+    const params: (string | number)[] = [userId];
 
     if (filter.search && filter.search.trim().length > 0) {
-      const pattern = `%${filter.search.trim()}%`;
-      clauses.push('(white_player LIKE ? OR black_player LIKE ?)');
+      const pattern = `%${escapeLikePattern(filter.search.trim())}%`;
+      clauses.push("(white_player LIKE ? ESCAPE '\\' OR black_player LIKE ? ESCAPE '\\')");
       params.push(pattern, pattern);
     }
 
@@ -111,17 +316,32 @@ export class NextMoveDB {
       clauses.push('analyzed_at IS NULL');
     }
 
-    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    if (filter.cursor) {
+      clauses.push('(played_at < ? OR (played_at = ? AND id < ?))');
+      params.push(filter.cursor.playedAt, filter.cursor.playedAt, filter.cursor.id);
+    }
+
+    const where = `WHERE ${clauses.join(' AND ')}`;
     const stmt = this.db.prepare(
-      `SELECT * FROM games ${where} ORDER BY played_at DESC, id DESC`
+      `SELECT ${GAME_SUMMARY_COLUMNS} FROM games ${where} ORDER BY played_at DESC, id DESC LIMIT ?`
     );
-    return stmt.all(...params) as unknown as GameRecord[];
+    const rows = stmt.all(...params, limit + 1) as unknown as GameSummaryRecord[];
+
+    const hasMore = rows.length > limit;
+    const games = hasMore ? rows.slice(0, limit) : rows;
+    const last = games[games.length - 1];
+    const nextCursor = hasMore && last ? encodeCursor(last.played_at, last.id) : null;
+
+    return { games, nextCursor, hasMore };
   }
 
-  getGameById(id: number): { game: GameRecord; analyses: MoveAnalysisRecord[] } | null {
+  async getGameById(
+    userId: string,
+    id: number
+  ): Promise<{ game: GameRecord; analyses: MoveAnalysisRecord[] } | null> {
     const game = this.db
-      .prepare('SELECT * FROM games WHERE id = ?')
-      .get(id) as unknown as GameRecord | undefined;
+      .prepare(`SELECT ${GAME_FULL_COLUMNS} FROM games WHERE id = ? AND user_id = ?`)
+      .get(id, userId) as unknown as GameRecord | undefined;
 
     if (!game) return null;
 
@@ -132,16 +352,18 @@ export class NextMoveDB {
     return { game, analyses };
   }
 
-  insertGame(input: InsertGameParams): GameRecord {
+  async insertGame(userId: string, input: InsertGameParams): Promise<GameRecord> {
     const stmt = this.db.prepare(`
       INSERT INTO games (
-        source, external_url, white_player, black_player,
+        user_id, source, external_url, white_player, black_player,
         white_rating, black_rating, result, time_control,
         time_class, played_at, pgn, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed')
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed')
+      RETURNING ${GAME_FULL_COLUMNS}
     `);
 
-    const info = stmt.run(
+    return stmt.get(
+      userId,
       input.source,
       input.external_url,
       input.white_player,
@@ -153,39 +375,34 @@ export class NextMoveDB {
       input.time_class,
       input.played_at,
       input.pgn
-    );
-
-    const insertedId = Number(info.lastInsertRowid);
-    return this.db
-      .prepare('SELECT * FROM games WHERE id = ?')
-      .get(insertedId) as unknown as GameRecord;
+    ) as unknown as GameRecord;
   }
 
-  insertChessComGames(games: InsertGameParams[]): {
-    importedCount: number;
-    skippedCount: number;
-    importedGames: GameRecord[];
-  } {
+  async insertChessComGames(
+    userId: string,
+    games: InsertGameParams[]
+  ): Promise<InsertChessComResult> {
+    if (games.length === 0) {
+      return { importedCount: 0, skippedCount: 0, importedGames: [] };
+    }
+
     const insertStmt = this.db.prepare(`
       INSERT OR IGNORE INTO games (
-        source, external_url, white_player, black_player,
+        user_id, source, external_url, white_player, black_player,
         white_rating, black_rating, result, time_control,
         time_class, played_at, pgn, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed')
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed')
+      RETURNING ${GAME_SUMMARY_COLUMNS}
     `);
 
-    const findByUrlStmt = this.db.prepare(
-      'SELECT * FROM games WHERE external_url = ?'
-    );
+    return this.withImmediateTransaction(() => {
+      let importedCount = 0;
+      let skippedCount = 0;
+      const importedGames: GameSummaryRecord[] = [];
 
-    let importedCount = 0;
-    let skippedCount = 0;
-    const importedGames: GameRecord[] = [];
-
-    this.db.exec('BEGIN');
-    try {
       for (const g of games) {
-        const info = insertStmt.run(
+        const saved = insertStmt.get(
+          userId,
           g.source,
           g.external_url,
           g.white_player,
@@ -197,38 +414,28 @@ export class NextMoveDB {
           g.time_class,
           g.played_at,
           g.pgn
-        );
-        if (Number(info.changes) > 0) {
+        ) as unknown as GameSummaryRecord | undefined;
+
+        if (saved) {
           importedCount += 1;
-          if (g.external_url) {
-            const saved = findByUrlStmt.get(g.external_url) as unknown as GameRecord | undefined;
-            if (saved) importedGames.push(saved);
-          }
+          importedGames.push(saved);
         } else {
           skippedCount += 1;
         }
       }
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
 
-    return { importedCount, skippedCount, importedGames };
+      return { importedCount, skippedCount, importedGames };
+    });
   }
 
-  saveAnalysis(gameId: number, payload: SaveAnalysisInput): {
-    game: GameRecord;
-    analyses: MoveAnalysisRecord[];
-  } | null {
-    const existing = this.db
-      .prepare('SELECT * FROM games WHERE id = ?')
-      .get(gameId) as unknown as GameRecord | undefined;
-
-    if (!existing || existing.status !== 'completed') {
-      return null;
-    }
-
+  async saveAnalysis(
+    userId: string,
+    gameId: number,
+    payload: SaveAnalysisInput
+  ): Promise<{ game: GameRecord; analyses: MoveAnalysisRecord[] } | null> {
+    const checkGame = this.db.prepare(
+      'SELECT id, status FROM games WHERE id = ? AND user_id = ?'
+    );
     const deleteOld = this.db.prepare('DELETE FROM move_analyses WHERE game_id = ?');
     const insertMove = this.db.prepare(`
       INSERT INTO move_analyses (
@@ -239,11 +446,24 @@ export class NextMoveDB {
     const updateGame = this.db.prepare(`
       UPDATE games
       SET white_accuracy = ?, black_accuracy = ?, analyzed_at = datetime('now')
-      WHERE id = ?
+      WHERE id = ? AND user_id = ?
     `);
+    const selectGame = this.db.prepare(
+      `SELECT ${GAME_FULL_COLUMNS} FROM games WHERE id = ? AND user_id = ?`
+    );
+    const selectAnalyses = this.db.prepare(
+      'SELECT * FROM move_analyses WHERE game_id = ? ORDER BY ply ASC'
+    );
 
-    this.db.exec('BEGIN');
-    try {
+    return this.withImmediateTransaction(() => {
+      // Check ownership and completed status inside the write transaction to prevent TOCTOU races with DELETE.
+      const existing = checkGame.get(gameId, userId) as
+        | { id: number; status: string }
+        | undefined;
+      if (!existing || existing.status !== 'completed') {
+        return null;
+      }
+
       deleteOld.run(gameId);
       for (const m of payload.moves) {
         insertMove.run(
@@ -259,22 +479,37 @@ export class NextMoveDB {
           m.accuracy
         );
       }
-      updateGame.run(payload.whiteAccuracy, payload.blackAccuracy, gameId);
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+      updateGame.run(payload.whiteAccuracy, payload.blackAccuracy, gameId, userId);
 
-    return this.getGameById(gameId);
+      const game = selectGame.get(gameId, userId) as unknown as GameRecord | undefined;
+      const analyses = selectAnalyses.all(gameId) as unknown as MoveAnalysisRecord[];
+      if (!game) {
+        return null;
+      }
+      return { game, analyses };
+    });
   }
 
-  deleteGame(id: number): boolean {
-    const info = this.db.prepare('DELETE FROM games WHERE id = ?').run(id);
+  async deleteGame(userId: string, id: number): Promise<boolean> {
+    const info = this.db
+      .prepare('DELETE FROM games WHERE id = ? AND user_id = ?')
+      .run(id, userId);
     return Number(info.changes) > 0;
   }
 
-  close(): void {
+  async ping(): Promise<boolean> {
+    if (this.closed) return false;
+    try {
+      this.db.prepare('SELECT 1 AS ok').get();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
     this.db.close();
   }
 }

@@ -1,26 +1,18 @@
 import type { MoveAnalysisRecord, MoveClassification } from '../types';
 
 export interface EngineEval {
-  /** Centipawn score from White's perspective */
+  // Scores are normalized to White's perspective (+N favors White, -N favors Black).
   cp: number | null;
-  /** Mate in N moves from White's perspective (+N = White mates, -N = Black mates) */
   mate: number | null;
   bestMove: string | null;
 }
 
-/**
- * Converts a centipawn evaluation (from the perspective of the side being measured)
- * into a 0-100 win probability using the standard Lichess sigmoid curve.
- */
+// Lichess centipawn-to-win-probability sigmoid curve (0 to 100).
 export function cpToWinProbability(cp: number): number {
   const clamped = Math.max(-10000, Math.min(10000, cp));
   return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * clamped)) - 1);
 }
 
-/**
- * Converts a White-perspective EngineEval into a single effective centipawn number
- * from the perspective of `side` ('w' or 'b').
- */
 export function evalToSideCp(ev: Pick<EngineEval, 'cp' | 'mate'>, side: 'w' | 'b'): number {
   const sign = side === 'w' ? 1 : -1;
   if (ev.mate !== null) {
@@ -30,19 +22,12 @@ export function evalToSideCp(ev: Pick<EngineEval, 'cp' | 'mate'>, side: 'w' | 'b
   return (ev.cp ?? 0) * sign;
 }
 
-/**
- * Computes per-move accuracy (0-100) from win-probability loss (0-100).
- */
 export function winProbLossToAccuracy(winProbLoss: number): number {
   const loss = Math.max(0, winProbLoss);
   const raw = 103.1668 * Math.exp(-0.04354 * loss) - 3.1669;
   return Math.round(Math.max(0, Math.min(100, raw)) * 10) / 10;
 }
 
-/**
- * Classifies a played move based on win-probability drop, engine best-move match,
- * and whether the move lies inside opening book theory.
- */
 export function classifyMove(params: {
   playedUci: string;
   bestMoveUci: string | null;
@@ -70,8 +55,7 @@ export function classifyMove(params: {
     params.bestMoveUci !== null &&
     params.playedUci.toLowerCase() === params.bestMoveUci.toLowerCase();
 
-  // "Great" move: finds the exact engine best move in a critical/sharp position
-  // where the player was under pressure or seizing a decisive swing.
+  // Award "great" only for finding the exact engine move in a sharp, non-trivial position.
   if (isEngineBest && winBefore >= 35 && winBefore <= 72 && Math.abs(beforeCp) >= 120) {
     return { classification: 'great', winProbLoss, accuracy: Math.max(accuracy, 98) };
   }
@@ -94,9 +78,6 @@ export function classifyMove(params: {
   return { classification: 'blunder', winProbLoss, accuracy };
 }
 
-/**
- * Computes average accuracy for White and Black from analyzed plies.
- */
 export function computePlayerAccuracies(moves: MoveAnalysisRecord[]): {
   whiteAccuracy: number;
   blackAccuracy: number;
@@ -116,9 +97,6 @@ export function computePlayerAccuracies(moves: MoveAnalysisRecord[]): {
   };
 }
 
-/**
- * Formats a White-perspective evaluation for the post-game Eval Bar label.
- */
 export function formatEvalLabel(cp: number | null, mate: number | null): string {
   if (mate !== null) {
     return `${mate > 0 ? '+' : '-'}M${Math.abs(mate)}`;
@@ -129,9 +107,7 @@ export function formatEvalLabel(cp: number | null, mate: number | null): string 
   return `${pawns > 0 ? '+' : ''}${pawns.toFixed(1)}`;
 }
 
-/**
- * Computes White's vertical bar height percentage (5% to 95%) for the post-game Eval Bar.
- */
+// Clamp to 4%..96% so the losing side always keeps a legible label strip in the eval bar.
 export function evalToWhiteBarPercent(cp: number | null, mate: number | null): number {
   if (mate !== null) {
     return mate > 0 ? 96 : 4;

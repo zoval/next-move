@@ -1,20 +1,15 @@
 export interface PlyClockInfo {
-  /** Remaining clock seconds after this ply */
   remainingSeconds: number | null;
-  /** Seconds spent thinking on this ply */
   spentSeconds: number | null;
 }
 
-/**
- * Parses a Chess.com TimeControl header such as "600", "180+2", or "300+0".
- */
 export function parseTimeControl(timeControl: string | null | undefined): {
   baseSeconds: number | null;
   incrementSeconds: number;
 } {
   if (!timeControl) return { baseSeconds: null, incrementSeconds: 0 };
   const cleaned = timeControl.trim();
-  // Daily games like "1/86400" don't have rapid/blitz clock ticks
+  // Daily controls like "1/86400" have no per-move rapid/blitz clock ticks.
   if (cleaned.includes('/')) {
     return { baseSeconds: null, incrementSeconds: 0 };
   }
@@ -30,9 +25,6 @@ export function parseTimeControl(timeControl: string | null | undefined): {
   };
 }
 
-/**
- * Parses a `[%clk H:MM:SS.d]` or `[%clk MM:SS]` timestamp string into seconds.
- */
 export function parseClkTimestamp(clk: string): number | null {
   const parts = clk.trim().split(':').map(Number);
   if (parts.some((n) => !Number.isFinite(n))) return null;
@@ -45,14 +37,11 @@ export function parseClkTimestamp(clk: string): number | null {
   return null;
 }
 
-/**
- * Extracts per-ply remaining clock and time spent for both White and Black
- * from Chess.com PGN `{[%clk ...]}` annotations.
- */
 export function parsePgnClocks(
   pgn: string,
   totalPlies: number,
-  timeControl?: string | null
+  timeControl?: string | null,
+  startsWithBlack = false
 ): {
   hasClocks: boolean;
   initialSeconds: number | null;
@@ -64,7 +53,6 @@ export function parsePgnClocks(
     timeControl ?? tcHeaderMatch?.[1] ?? null
   );
 
-  // Extract all [%clk ...] tokens in order of plies
   const clkMatches = [...pgn.matchAll(/\[%clk\s+([0-9:.]+)\]/g)];
   if (clkMatches.length === 0) {
     return {
@@ -86,17 +74,17 @@ export function parsePgnClocks(
   for (let ply = 0; ply < totalPlies; ply++) {
     const rawClk = clkMatches[ply]?.[1];
     const remaining = rawClk ? parseClkTimestamp(rawClk) : null;
-    const isWhite = ply % 2 === 0;
+    const isWhite = startsWithBlack ? ply % 2 === 1 : ply % 2 === 0;
     const prev = isWhite ? prevWhite : prevBlack;
 
     let spent: number | null = null;
     if (remaining !== null && prev !== null) {
-      // Account for increment on moves after the first move
+      // Chess.com applies increment after each side's first move (ply >= 2).
       const inc = ply >= 2 ? incrementSeconds : 0;
       spent = Math.max(0, Math.round((prev + inc - remaining) * 10) / 10);
       if (spent > maxSpentSeconds) maxSpentSeconds = spent;
     } else if (remaining !== null && prev === null) {
-      // Fallback when TimeControl header was omitted
+      // TimeControl header was omitted, so first clock tick establishes the baseline.
       spent = 0;
     }
 
@@ -116,9 +104,6 @@ export function parsePgnClocks(
   };
 }
 
-/**
- * Formats remaining clock time as MM:SS (or M:SS.d under 20s).
- */
 export function formatClockRemaining(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds)) return '--:--';
   const clamped = Math.max(0, seconds);
@@ -131,9 +116,6 @@ export function formatClockRemaining(seconds: number | null): string {
   return `${String(mins).padStart(2, '0')}:${String(wholeSecs).padStart(2, '0')}`;
 }
 
-/**
- * Formats per-move thinking time cleanly (e.g., "0.5s", "33.3s", "1m 15s").
- */
 export function formatMoveDuration(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds)) return '';
   if (seconds < 60) {

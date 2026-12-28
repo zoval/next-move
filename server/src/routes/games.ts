@@ -1,205 +1,163 @@
-import { Router } from 'express';
-import { Chess } from 'chess.js';
-import type { NextMoveDB } from '../db.js';
+import express, { Router, type Response } from 'express';
+import { asyncHandler, noopMiddleware } from '../middleware/http.js';
+import { createRateLimiter } from '../middleware/rateLimit.js';
 import { fetchChessComMonthlyGames } from '../services/chessComService.js';
-import type { GameResult, MoveClassification, SaveAnalysisInput, SaveManualGameInput } from '../types.js';
+import type { AuthUser, GameRepository } from '../types.js';
+import {
+  parseListQuery,
+  parsePositiveIntId,
+  validateAnalysisInput,
+  validateManualGameInput,
+  validateSyncChessComInput,
+} from '../validation.js';
 
-const VALID_RESULTS = new Set<GameResult>(['1-0', '0-1', '1/2-1/2']);
-const VALID_CLASSIFICATIONS = new Set<MoveClassification>([
-  'book',
-  'great',
-  'best',
-  'excellent',
-  'good',
-  'inaccuracy',
-  'mistake',
-  'blunder',
-]);
+export interface GamesRouterOptions {
+  rateLimits?: {
+    enabled?: boolean;
+    windowMs?: number;
+    writeMax?: number;
+    syncMax?: number;
+  };
+}
 
-export function createGamesRouter(db: NextMoveDB): Router {
+class UnauthorizedError extends Error {
+  public readonly statusCode = 401;
+
+  constructor(message = 'Authentication required.') {
+    super(message);
+    this.name = 'UnauthorizedError';
+  }
+}
+
+function getAuthenticatedUser(res: Response): AuthUser {
+  const user = res.locals.user as AuthUser | undefined;
+  if (!user || typeof user.id !== 'string' || user.id.length === 0) {
+    throw new UnauthorizedError();
+  }
+  return user;
+}
+
+export function createGamesRouter(
+  db: GameRepository,
+  options: GamesRouterOptions = {}
+): Router {
   const router = Router();
+  const rateLimitsEnabled = options.rateLimits?.enabled !== false;
+  const windowMs = options.rateLimits?.windowMs ?? 60_000;
+  const writeMax = options.rateLimits?.writeMax ?? 30;
+  const syncMax = options.rateLimits?.syncMax ?? 10;
 
-  router.get('/', (req, res) => {
-    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-    const source = typeof req.query.source === 'string' ? req.query.source : undefined;
-    const analyzed = typeof req.query.analyzed === 'string' ? req.query.analyzed : undefined;
+  const writeLimiter = rateLimitsEnabled
+    ? createRateLimiter({ windowMs, max: writeMax, keyPrefix: 'games-write' })
+    : noopMiddleware;
 
-    const games = db.listGames({ search, source, analyzed });
-    res.json({ games });
-  });
+  const syncLimiter = rateLimitsEnabled
+    ? createRateLimiter({ windowMs, max: syncMax, keyPrefix: 'games-sync' })
+    : noopMiddleware;
 
-  router.get('/:id', (req, res) => {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
-      res.status(400).json({ error: 'Invalid game ID.' });
-      return;
-    }
+  router.get(
+    '/',
+    asyncHandler(async (req, res) => {
+      const user = getAuthenticatedUser(res);
+      const filter = parseListQuery(req.query as Record<string, unknown>);
+      const result = await db.listGames(user.id, filter);
+      res.json(result);
+    })
+  );
 
-    const record = db.getGameById(id);
-    if (!record) {
-      res.status(404).json({ error: 'Game not found.' });
-      return;
-    }
+  router.get(
+    '/:id',
+    asyncHandler(async (req, res) => {
+      const user = getAuthenticatedUser(res);
+      const id = parsePositiveIntId(req.params.id);
+      const record = await db.getGameById(user.id, id);
+      if (!record) {
+        res.status(404).json({ error: 'Game not found.' });
+        return;
+      }
+      res.json(record);
+    })
+  );
 
-    res.json(record);
-  });
-
-  router.post('/manual', (req, res) => {
-    const body = req.body as Partial<SaveManualGameInput>;
-    const whitePlayer = (body.whitePlayer ?? '').trim() || 'White';
-    const blackPlayer = (body.blackPlayer ?? '').trim() || 'Black';
-    const result = body.result;
-    const rawPgn = (body.pgn ?? '').trim();
-
-    if (!result || !VALID_RESULTS.has(result)) {
-      res.status(400).json({
-        error: 'A completed game result (1-0, 0-1, or 1/2-1/2) is required before saving.',
+  router.post(
+    '/manual',
+    writeLimiter,
+    express.json({ limit: '64kb' }),
+    asyncHandler(async (req, res) => {
+      const user = getAuthenticatedUser(res);
+      const input = validateManualGameInput(req.body);
+      const saved = await db.insertGame(user.id, {
+        source: 'manual',
+        external_url: null,
+        white_player: input.whitePlayer,
+        black_player: input.blackPlayer,
+        white_rating: input.whiteRating,
+        black_rating: input.blackRating,
+        result: input.result,
+        time_control: input.timeControl,
+        time_class: 'manual',
+        played_at: input.playedAt,
+        pgn: input.pgn,
       });
-      return;
-    }
 
-    if (!rawPgn) {
-      res.status(400).json({ error: 'Please record at least one move or paste a valid PGN.' });
-      return;
-    }
+      res.status(201).json({ game: saved });
+    })
+  );
 
-    const chess = new Chess();
-    try {
-      chess.loadPgn(rawPgn);
-    } catch {
-      res.status(400).json({ error: 'Invalid PGN notation. Please check the moves and try again.' });
-      return;
-    }
+  router.post(
+    '/sync-chesscom',
+    syncLimiter,
+    express.json({ limit: '4kb' }),
+    asyncHandler(async (req, res) => {
+      const user = getAuthenticatedUser(res);
+      const { username, year, month } = validateSyncChessComInput(req.body);
+      const fetched = await fetchChessComMonthlyGames(username, year, month);
+      const { importedCount, skippedCount, importedGames } =
+        await db.insertChessComGames(user.id, fetched);
 
-    if (chess.history().length === 0) {
-      res.status(400).json({ error: 'A game must contain at least one legal move.' });
-      return;
-    }
-
-    const playedAt = body.playedAt
-      ? new Date(body.playedAt).toISOString()
-      : new Date().toISOString();
-
-    const saved = db.insertGame({
-      source: 'manual',
-      external_url: null,
-      white_player: whitePlayer,
-      black_player: blackPlayer,
-      white_rating: typeof body.whiteRating === 'number' ? body.whiteRating : null,
-      black_rating: typeof body.blackRating === 'number' ? body.blackRating : null,
-      result,
-      time_control: body.timeControl ? String(body.timeControl).trim() : null,
-      time_class: 'manual',
-      played_at: playedAt,
-      pgn: rawPgn,
-    });
-
-    res.status(201).json({ game: saved });
-  });
-
-  router.post('/sync-chesscom', async (req, res) => {
-    const { username, year, month } = req.body as {
-      username?: string;
-      year?: number;
-      month?: number;
-    };
-
-    const now = new Date();
-    const targetYear = Number(year ?? now.getFullYear());
-    const targetMonth = Number(month ?? now.getMonth() + 1);
-
-    if (!username || typeof username !== 'string') {
-      res.status(400).json({ error: 'Chess.com username is required.' });
-      return;
-    }
-
-    if (
-      !Number.isInteger(targetYear) ||
-      targetYear < 2007 ||
-      targetYear > now.getFullYear() + 1 ||
-      !Number.isInteger(targetMonth) ||
-      targetMonth < 1 ||
-      targetMonth > 12
-    ) {
-      res.status(400).json({ error: 'Please select a valid year and month.' });
-      return;
-    }
-
-    try {
-      const fetched = await fetchChessComMonthlyGames(username, targetYear, targetMonth);
-      const { importedCount, skippedCount, importedGames } = db.insertChessComGames(fetched);
-      res.json({
+      res.status(200).json({
         totalFetched: fetched.length,
         importedCount,
         skippedCount,
         games: importedGames,
       });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to sync Chess.com games.';
-      res.status(502).json({ error: message });
-    }
-  });
+    })
+  );
 
-  router.post('/:id/analysis', (req, res) => {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
-      res.status(400).json({ error: 'Invalid game ID.' });
-      return;
-    }
+  router.post(
+    '/:id/analysis',
+    writeLimiter,
+    express.json({ limit: '256kb' }),
+    asyncHandler(async (req, res) => {
+      const user = getAuthenticatedUser(res);
+      const id = parsePositiveIntId(req.params.id);
+      const payload = validateAnalysisInput(req.body);
+      const updated = await db.saveAnalysis(user.id, id, payload);
 
-    const body = req.body as Partial<SaveAnalysisInput>;
-    if (
-      typeof body.whiteAccuracy !== 'number' ||
-      typeof body.blackAccuracy !== 'number' ||
-      !Array.isArray(body.moves) ||
-      body.moves.length === 0
-    ) {
-      res.status(400).json({ error: 'Invalid post-game analysis payload.' });
-      return;
-    }
-
-    for (const move of body.moves) {
-      if (
-        typeof move.ply !== 'number' ||
-        typeof move.san !== 'string' ||
-        typeof move.uci !== 'string' ||
-        (move.side !== 'w' && move.side !== 'b') ||
-        !VALID_CLASSIFICATIONS.has(move.classification)
-      ) {
-        res.status(400).json({ error: `Invalid move analysis entry at ply ${String(move.ply)}.` });
+      if (!updated) {
+        res.status(404).json({ error: 'Completed game not found.' });
         return;
       }
-    }
 
-    const updated = db.saveAnalysis(id, {
-      whiteAccuracy: body.whiteAccuracy,
-      blackAccuracy: body.blackAccuracy,
-      moves: body.moves,
-    });
+      res.status(200).json(updated);
+    })
+  );
 
-    if (!updated) {
-      res.status(404).json({ error: 'Completed game not found.' });
-      return;
-    }
+  router.delete(
+    '/:id',
+    writeLimiter,
+    asyncHandler(async (req, res) => {
+      const user = getAuthenticatedUser(res);
+      const id = parsePositiveIntId(req.params.id);
+      const deleted = await db.deleteGame(user.id, id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Game not found.' });
+        return;
+      }
 
-    res.json(updated);
-  });
-
-  router.delete('/:id', (req, res) => {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
-      res.status(400).json({ error: 'Invalid game ID.' });
-      return;
-    }
-
-    const deleted = db.deleteGame(id);
-    if (!deleted) {
-      res.status(404).json({ error: 'Game not found.' });
-      return;
-    }
-
-    res.json({ deleted: true });
-  });
+      res.status(200).json({ deleted: true });
+    })
+  );
 
   return router;
 }

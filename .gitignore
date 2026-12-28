@@ -6,3 +6,15 @@ server/data/
 *.db-wal
 *.db-shm
 .env
+*.tsbuildinfo
+SESSION_CONTEXT.md
+.env.*
+!.env.example
+data/
+backups/
+*.sqlite
+*.sqlite3
+*.log
+*.pem
+*.key
+coverage/

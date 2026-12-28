@@ -66,9 +66,6 @@ const OPENINGS: OpeningEntry[] = [
   { eco: 'E60', name: "King's Indian Defense", moves: ['d4', 'Nf6', 'c4', 'g6', 'Nc3', 'Bg7'] },
 ];
 
-/**
- * Matches the longest known opening prefix for a list of SAN moves.
- */
 export function detectOpening(sanMoves: string[]): DetectedOpening {
   let best: DetectedOpening = {
     eco: '--',

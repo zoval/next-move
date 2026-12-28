@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { deleteGame, fetchGames } from '../lib/api';
+import { deleteGame, fetchGames, isAbortError } from '../lib/api';
+import { formatAccuracy } from '../components/review/constants';
 import { SyncChessComModal } from '../components/SyncChessComModal';
-import type { GameRecord, SyncChessComResult } from '../types';
+import type { GameSummaryRecord, SyncChessComResult } from '../types';
 
 function formatDate(iso: string): string {
   const d = new Date(iso);
@@ -15,38 +16,89 @@ function formatPlayer(name: string, rating: number | null): string {
 }
 
 export function GamesPage() {
-  const [games, setGames] = useState<GameRecord[]>([]);
+  const [games, setGames] = useState<GameSummaryRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'chesscom' | 'manual'>('all');
   const [analyzedFilter, setAnalyzedFilter] = useState<'all' | 'true' | 'false'>('all');
   const [syncOpen, setSyncOpen] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [deletingIds, setDeletingIds] = useState<Set<number>>(() => new Set());
 
-  const loadGames = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const list = await fetchGames({
-        search: search.trim() || undefined,
-        source: sourceFilter,
-        analyzed: analyzedFilter,
-      });
-      setGames(list);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load games.');
-    } finally {
-      setLoading(false);
-    }
-  }, [search, sourceFilter, analyzedFilter]);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    document.title = 'Games Archive | Next Move';
+  }, []);
+
+  useEffect(() => {
+    if (confirmDeleteId === null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setConfirmDeleteId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmDeleteId]);
+
+  const loadGames = useCallback(
+    async (opts?: { append?: boolean; cursor?: string | null }) => {
+      const append = Boolean(opts?.append);
+      if (append && !opts?.cursor) return;
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoadingMore(false);
+        setLoading(true);
+      }
+      setError(null);
+
+      try {
+        const result = await fetchGames({
+          search: search.trim() || undefined,
+          source: sourceFilter,
+          analyzed: analyzedFilter,
+          cursor: append ? (opts?.cursor ?? undefined) : undefined,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+
+        setGames((prev) => (append ? [...prev, ...result.games] : result.games));
+        setNextCursor(result.nextCursor);
+        setHasMore(result.hasMore);
+      } catch (err) {
+        if (isAbortError(err) || controller.signal.aborted) return;
+        setError(err instanceof Error ? err.message : 'Unable to load games.');
+      } finally {
+        if (abortRef.current === controller) {
+          setLoading(false);
+          setLoadingMore(false);
+          abortRef.current = null;
+        }
+      }
+    },
+    [search, sourceFilter, analyzedFilter]
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void loadGames();
     }, 120);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      abortRef.current?.abort();
+    };
   }, [loadGames]);
 
   const handleSynced = (result: SyncChessComResult) => {
@@ -57,14 +109,23 @@ export function GamesPage() {
   };
 
   const handleDelete = async (id: number) => {
-    setDeletingId(id);
+    setDeletingIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
     try {
       await deleteGame(id);
       setGames((prev) => prev.filter((g) => g.id !== id));
+      setConfirmDeleteId((current) => (current === id ? null : current));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to delete game.');
     } finally {
-      setDeletingId(null);
+      setDeletingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -72,7 +133,7 @@ export function GamesPage() {
     search.trim().length > 0 || sourceFilter !== 'all' || analyzedFilter !== 'all';
 
   return (
-    <main className="page-shell">
+    <main id="main-content" className="page-shell" tabIndex={-1}>
       <section className="archive-header">
         <div>
           <h1 className="archive-title">NEXT MOVE</h1>
@@ -91,7 +152,7 @@ export function GamesPage() {
               })}
             </div>
             <span className="archive-kicker">
-              Games Archive / Personal Post-Game Review
+              Games Archive / Post-Game Chess Review
             </span>
           </div>
         </div>
@@ -129,6 +190,7 @@ export function GamesPage() {
               <button
                 key={src}
                 type="button"
+                aria-pressed={sourceFilter === src}
                 className={`filter-tab${sourceFilter === src ? ' active' : ''}`}
                 onClick={() => setSourceFilter(src)}
               >
@@ -142,6 +204,7 @@ export function GamesPage() {
               <button
                 key={status}
                 type="button"
+                aria-pressed={analyzedFilter === status}
                 className={`filter-tab${analyzedFilter === status ? ' active' : ''}`}
                 onClick={() => setAnalyzedFilter(status)}
               >
@@ -157,16 +220,11 @@ export function GamesPage() {
       </section>
 
       {syncNotice && (
-        <div
-          className="banner-success"
-          role="status"
-          style={{ marginTop: 16, display: 'flex', justifyContent: 'space-between', gap: 12 }}
-        >
+        <div className="banner-success banner-spaced banner-row" role="status">
           <span>{syncNotice}</span>
           <button
             type="button"
             className="utility-btn"
-            style={{ minHeight: 24, padding: 0 }}
             onClick={() => setSyncNotice(null)}
           >
             Dismiss
@@ -175,12 +233,11 @@ export function GamesPage() {
       )}
 
       {error && (
-        <div className="banner-error" role="alert" style={{ marginTop: 16 }}>
-          {error}{' '}
+        <div className="banner-error banner-spaced" role="alert">
+          {error}
           <button
             type="button"
-            className="btn btn-subtle btn-sm"
-            style={{ marginLeft: 8 }}
+            className="btn btn-subtle btn-sm banner-retry-btn"
             onClick={() => void loadGames()}
           >
             Retry
@@ -191,7 +248,7 @@ export function GamesPage() {
       {loading ? (
         <div className="state-panel" role="status">
           <h2>Loading archive...</h2>
-          <p>Fetching your saved games from SQLite.</p>
+          <p>Fetching your saved games...</p>
         </div>
       ) : games.length === 0 ? (
         <div className="state-panel">
@@ -233,60 +290,103 @@ export function GamesPage() {
       ) : (
         <div className="games-table-wrap">
           <table className="games-table">
+            <caption className="sr-only">Saved chess games</caption>
             <thead>
               <tr>
-                <th>Date</th>
-                <th>Matchup</th>
-                <th>Result</th>
-                <th>Source</th>
-                <th>Accuracy (W / B)</th>
-                <th style={{ textAlign: 'right' }}>Action</th>
+                <th scope="col">Date</th>
+                <th scope="col">Matchup</th>
+                <th scope="col">Result</th>
+                <th scope="col">Source</th>
+                <th scope="col">Accuracy (W / B)</th>
+                <th scope="col" className="col-action">
+                  Action
+                </th>
               </tr>
             </thead>
             <tbody>
-              {games.map((game) => (
-                <tr key={game.id}>
-                  <td className="font-mono" style={{ whiteSpace: 'nowrap' }}>
-                    {formatDate(game.played_at)}
-                  </td>
-                  <td>
-                    <Link
-                      to={`/games/${game.id}`}
-                      style={{ fontWeight: 500, display: 'inline-block' }}
-                    >
-                      {formatPlayer(game.white_player, game.white_rating)} vs.{' '}
-                      {formatPlayer(game.black_player, game.black_rating)}
-                    </Link>
-                  </td>
-                  <td className="font-mono">{game.result}</td>
-                  <td className="font-mono">
-                    {game.source === 'chesscom' ? 'Chess.com' : 'Manual'}
-                  </td>
-                  <td className="font-mono">
-                    {game.white_accuracy !== null && game.black_accuracy !== null
-                      ? `${game.white_accuracy.toFixed(1)}% / ${game.black_accuracy.toFixed(1)}%`
-                      : 'Not reviewed'}
-                  </td>
-                  <td>
-                    <div className="table-actions">
-                      <Link to={`/games/${game.id}`} className="review-link">
-                        Review
+              {games.map((game) => {
+                const isDeleting = deletingIds.has(game.id);
+                const isConfirming = confirmDeleteId === game.id;
+                const matchupLabel = `${game.white_player} vs ${game.black_player}`;
+
+                return (
+                  <tr key={game.id}>
+                    <td className="font-mono cell-date">{formatDate(game.played_at)}</td>
+                    <td>
+                      <Link to={`/games/${game.id}`} className="matchup-link">
+                        {formatPlayer(game.white_player, game.white_rating)} vs.{' '}
+                        {formatPlayer(game.black_player, game.black_rating)}
                       </Link>
-                      <button
-                        type="button"
-                        className="delete-btn"
-                        disabled={deletingId === game.id}
-                        onClick={() => void handleDelete(game.id)}
-                        aria-label={`Delete game ${game.white_player} vs ${game.black_player}`}
-                      >
-                        {deletingId === game.id ? '...' : 'Delete'}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td className="font-mono">{game.result}</td>
+                    <td className="font-mono">
+                      {game.source === 'chesscom' ? 'Chess.com' : 'Manual'}
+                    </td>
+                    <td className="font-mono">
+                      {game.white_accuracy !== null && game.black_accuracy !== null
+                        ? `${formatAccuracy(game.white_accuracy)} / ${formatAccuracy(game.black_accuracy)}`
+                        : 'Not reviewed'}
+                    </td>
+                    <td>
+                      <div className="table-actions">
+                        <Link
+                          to={`/games/${game.id}`}
+                          className="review-link"
+                          aria-label={`Review ${matchupLabel}`}
+                        >
+                          Review
+                        </Link>
+                        {isConfirming ? (
+                          <span className="delete-confirm-group">
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              disabled={isDeleting}
+                              aria-busy={isDeleting}
+                              onClick={() => void handleDelete(game.id)}
+                              aria-label={`Confirm delete ${matchupLabel}`}
+                            >
+                              {isDeleting ? 'Deleting...' : 'Confirm'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-subtle btn-sm"
+                              disabled={isDeleting}
+                              onClick={() => setConfirmDeleteId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="delete-btn"
+                            disabled={isDeleting}
+                            onClick={() => setConfirmDeleteId(game.id)}
+                            aria-label={`Delete game ${matchupLabel}`}
+                          >
+                            Delete
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
+          {hasMore && nextCursor && (
+            <div className="load-more-row">
+              <button
+                type="button"
+                className="btn"
+                disabled={loadingMore}
+                onClick={() => void loadGames({ append: true, cursor: nextCursor })}
+              >
+                {loadingMore ? 'Loading more...' : 'Load More Games'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

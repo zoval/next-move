@@ -1,0 +1,36 @@
+services:
+  next-move:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-3001}:3001"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3001"
+      NEXTMOVE_DB_PATH: /data/nextmove.db
+      CORS_ORIGINS: "${CORS_ORIGINS:-}"
+      TRUST_PROXY: "${TRUST_PROXY:-}"
+    volumes:
+      - nextmove_data:/data
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    read_only: true
+    mem_limit: 512m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  nextmove_data:

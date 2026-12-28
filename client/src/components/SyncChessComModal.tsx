@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useAuth } from '../context/AuthContext';
 import { syncChessComGames } from '../lib/api';
 import type { SyncChessComResult } from '../types';
 
@@ -23,34 +24,83 @@ const MONTHS = [
   'December',
 ];
 
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
 export function SyncChessComModal({
   open,
   onClose,
   onSynced,
 }: SyncChessComModalProps) {
+  const { user } = useAuth();
+  const storageKey = user ? `nextmove_chesscom_user:${user.id}` : 'nextmove_chesscom_user';
   const now = new Date();
   const [username, setUsername] = useState(
-    () => localStorage.getItem('nextmove_chesscom_user') ?? ''
+    () => localStorage.getItem(storageKey) ?? ''
   );
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    setUsername(localStorage.getItem(storageKey) ?? '');
+  }, [storageKey]);
+
+  // Reset error and focus strictly on closed->open transitions so loading=false never clears errors.
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setError(null);
+      inputRef.current?.focus();
+    } else if (!open && wasOpenRef.current) {
+      previousFocusRef.current?.focus();
+      previousFocusRef.current = null;
+    }
+    wasOpenRef.current = open;
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
-    setError(null);
-    inputRef.current?.focus();
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !loading) {
-        onClose();
+        e.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+        );
+        if (focusables.length === 0) return;
+
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+
+        if (e.shiftKey && (active === first || !dialogRef.current.contains(active))) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && (active === last || !dialogRef.current.contains(active))) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
+
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, loading, onClose]);
+  }, [open, loading]);
 
   if (!open) return null;
 
@@ -65,7 +115,7 @@ export function SyncChessComModal({
     setLoading(true);
     setError(null);
     try {
-      localStorage.setItem('nextmove_chesscom_user', trimmed);
+      localStorage.setItem(storageKey, trimmed);
       const result = await syncChessComGames({ username: trimmed, year, month });
       onSynced(result);
       onClose();
@@ -87,6 +137,7 @@ export function SyncChessComModal({
       }}
     >
       <div
+        ref={dialogRef}
         className="modal-card"
         role="dialog"
         aria-modal="true"
@@ -122,7 +173,7 @@ export function SyncChessComModal({
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="your_username"
-              autoComplete="username"
+              autoComplete="off"
               disabled={loading}
               required
             />
@@ -164,7 +215,7 @@ export function SyncChessComModal({
             </div>
           </div>
 
-          <p style={{ margin: 0, fontSize: 12, color: 'var(--ink-muted)' }}>
+          <p className="modal-note">
             Fetches completed games only from Chess.com Published-Data API. Duplicate games are
             skipped automatically.
           </p>
