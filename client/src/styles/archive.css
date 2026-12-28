@@ -30,7 +30,7 @@
   display: grid;
   grid-template-columns: repeat(12, 7px);
   grid-template-rows: repeat(2, 7px);
-  border: 1px solid var(--border-hairline);
+  border: 1px solid var(--border-control);
   flex-shrink: 0;
 }
 
@@ -94,7 +94,7 @@
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
-  padding: 8px 2px;
+  padding: 8px 4px;
   min-height: 36px;
   font-family: var(--font-mono);
   font-size: 12px;
@@ -102,10 +102,17 @@
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--ink-muted);
+  transition: color var(--transition-fast), border-color var(--transition-fast);
 }
 
 .filter-tab:hover {
   color: var(--ink-primary);
+  border-bottom-color: var(--border-control);
+}
+
+.filter-tab:active {
+  color: var(--ink-accent);
+  border-bottom-color: var(--ink-accent);
 }
 
 .filter-tab.active {
@@ -151,11 +158,36 @@
   background-color: var(--bg-row-hover);
 }
 
+.col-action {
+  text-align: right;
+}
+
+.cell-date {
+  white-space: nowrap;
+}
+
+.matchup-link {
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+}
+
+.matchup-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .table-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
+}
+
+.delete-confirm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .review-link {
@@ -164,16 +196,22 @@
   font-weight: 600;
   color: var(--ink-accent);
   padding: 6px 10px;
-  border: 1px solid var(--border-hairline);
+  border: 1px solid var(--border-control);
   border-radius: var(--radius-xs);
   display: inline-flex;
   align-items: center;
   min-height: 34px;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
 }
 
 .review-link:hover {
   border-color: var(--border-strong);
   background-color: var(--bg-elevated);
+}
+
+.review-link:active {
+  background-color: var(--bg-row-active);
+  transform: translateY(1px);
 }
 
 .delete-btn {
@@ -185,9 +223,24 @@
   padding: 6px 8px;
   min-height: 34px;
   border-radius: var(--radius-xs);
+  transition: color var(--transition-fast), border-color var(--transition-fast),
+    background-color var(--transition-fast);
 }
 
-.delete-btn:hover {
+.delete-btn:hover:not(:disabled) {
   color: var(--cls-blunder);
   border-color: var(--cls-blunder);
+  background-color: var(--bg-surface);
+}
+
+.delete-btn:active:not(:disabled) {
+  background-color: var(--cls-blunder);
+  color: var(--ink-on-danger);
+  transform: translateY(1px);
+}
+
+.load-more-row {
+  display: flex;
+  justify-content: center;
+  margin-top: 16px;
 }

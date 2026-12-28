@@ -37,6 +37,15 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.mode-switch-btn:hover:not(.active):not(:disabled) {
+  background-color: var(--bg-surface);
+}
+
+.mode-switch-btn:active:not(:disabled) {
+  background-color: var(--bg-row-active);
 }
 
 .mode-switch-btn.active {
@@ -52,7 +61,7 @@
 }
 
 .mini-scoresheet {
-  border: 1px solid var(--border-hairline);
+  border: 1px solid var(--border-control);
   background-color: var(--bg-surface);
   padding: 12px;
   min-height: 92px;
@@ -61,4 +70,17 @@
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.7;
+}
+
+.scoresheet-empty {
+  color: var(--ink-muted);
+}
+
+.scoresheet-move {
+  margin-right: 12px;
+  display: inline-block;
+}
+
+.scoresheet-num {
+  color: var(--ink-muted);
 }

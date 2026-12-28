@@ -18,19 +18,67 @@
   .panel-scroll {
     max-height: 380px;
   }
+
+  .btn,
+  .btn-sm,
+  .theme-toggle,
+  .filter-tab,
+  .review-link,
+  .delete-btn,
+  .transport-btn,
+  .utility-btn,
+  .mode-switch-btn,
+  .move-cell-btn,
+  .input-field,
+  .select-field,
+  .matchup-link,
+  .external-game-link {
+    min-height: 44px;
+  }
 }
 
 @media (max-width: 640px) {
   .navbar-inner {
-    padding: 0 14px;
+    height: auto;
+    min-height: 58px;
+    flex-wrap: wrap;
+    padding: 8px 14px;
+    gap: 8px 12px;
   }
 
   .brand-name {
     display: none;
   }
 
+  .nav-links {
+    gap: 12px;
+  }
+
+  .nav-link {
+    font-size: 13px;
+  }
+
+  .nav-actions {
+    gap: 6px;
+    min-width: 0;
+    align-items: center;
+  }
+
+  .nav-user {
+    display: none;
+  }
+
+  .theme-toggle {
+    padding: 6px 8px;
+    font-size: 11px;
+  }
+
   .page-shell {
     padding: 0 14px 36px;
+  }
+
+  .site-footer {
+    padding: 12px 14px;
   }
 
   .form-row-2 {
@@ -41,12 +89,5 @@
     grid-template-columns: 28px minmax(64px, 1fr) minmax(64px, 1fr) minmax(88px, 108px);
     padding: 4px 10px;
     font-size: 12px;
-  }
-
-  .btn,
-  .transport-btn,
-  .review-link,
-  .utility-btn {
-    min-height: 44px;
   }
 }
