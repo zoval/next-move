@@ -1,13 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Chessboard } from 'react-chessboard';
 import { useContainerWidth } from '../hooks/useContainerWidth';
 import { useGameAnalysis } from '../hooks/useGameAnalysis';
 import { useGamePlayback } from '../hooks/useGamePlayback';
+import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
 import { fetchGameDetail, isAbortError } from '../lib/api';
 import { evalToWhiteBarPercent, formatEvalLabel } from '../lib/classification';
 import {
   buildFullMoveRows,
+  createEmptyClassificationCounts,
+  getFenTurn,
   parseGameForReview,
 } from '../components/review/constants';
 import { EvalBar } from '../components/review/EvalBar';
@@ -16,26 +26,40 @@ import { MovesListTab } from '../components/review/MovesListTab';
 import { OpeningTab } from '../components/review/OpeningTab';
 import { PlayerBar } from '../components/review/PlayerBar';
 import { ReviewDock } from '../components/review/ReviewDock';
-import type {
-  GameRecord,
-  MoveAnalysisRecord,
-  MoveClassification,
-} from '../types';
+import type { GameRecord, MoveAnalysisRecord } from '../types';
+
+type ReviewTab = 'moves' | 'info' | 'openings';
+
+const REVIEW_TABS: ReviewTab[] = ['moves', 'info', 'openings'];
+const BOARD_LIGHT_SQUARE_STYLE = { backgroundColor: 'var(--board-light)' };
+const BOARD_DARK_SQUARE_STYLE = { backgroundColor: 'var(--board-dark)' };
 
 export function GameReviewPage() {
   const { id } = useParams<{ id: string }>();
   const gameId = Number(id);
+  const reducedMotion = usePrefersReducedMotion();
 
   const [game, setGame] = useState<GameRecord | null>(null);
   const [analyses, setAnalyses] = useState<MoveAnalysisRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
-  const [activeTab, setActiveTab] = useState<'moves' | 'info' | 'openings'>('moves');
+  const [activeTab, setActiveTab] = useState<ReviewTab>('moves');
   const [copiedPgn, setCopiedPgn] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const tabRefs = useRef<Record<ReviewTab, HTMLButtonElement | null>>({
+    moves: null,
+    info: null,
+    openings: null,
+  });
 
   const { ref: boardFrameRef, width: boardWidth } = useContainerWidth(480);
+
+  useEffect(() => {
+    document.title = game
+      ? `${game.white_player} vs ${game.black_player} | Next Move`
+      : 'Game Review | Next Move';
+  }, [game]);
 
   const parsedGame = useMemo(
     () => (game ? parseGameForReview(game) : null),
@@ -116,13 +140,14 @@ export function GameReviewPage() {
       })
       .catch((err) => {
         if (isAbortError(err) || controller.signal.aborted) return;
-        setError(err instanceof Error ? err.message : 'Unable to load game.');
+        setError(err instanceof Error ? err.message : "Unable to load game.");
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
 
     return () => {
+      // Abort both the detail fetch and any active Stockfish worker on game switch or unmount.
       controller.abort();
       abortAnalysis();
     };
@@ -137,17 +162,8 @@ export function GameReviewPage() {
   }, [analyses]);
 
   const summaryCounts = useMemo(() => {
-    const white: Record<MoveClassification, number> = {
-      book: 0,
-      great: 0,
-      best: 0,
-      excellent: 0,
-      good: 0,
-      inaccuracy: 0,
-      mistake: 0,
-      blunder: 0,
-    };
-    const black: Record<MoveClassification, number> = { ...white };
+    const white = createEmptyClassificationCounts();
+    const black = createEmptyClassificationCounts();
 
     for (const a of analyses) {
       if (a.side === 'w') white[a.classification] += 1;
@@ -155,6 +171,29 @@ export function GameReviewPage() {
     }
     return { white, black };
   }, [analyses]);
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const idx = REVIEW_TABS.indexOf(activeTab);
+    let nextIdx = idx;
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      nextIdx = (idx + 1) % REVIEW_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      nextIdx = (idx - 1 + REVIEW_TABS.length) % REVIEW_TABS.length;
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      nextIdx = 0;
+    } else if (event.key === "End") {
+      event.preventDefault();
+      nextIdx = REVIEW_TABS.length - 1;
+    } else {
+      return;
+    }
+    const nextTab = REVIEW_TABS[nextIdx];
+    setActiveTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
 
   const handleCopyPgn = async () => {
     if (!game) return;
@@ -219,9 +258,9 @@ export function GameReviewPage() {
 
   if (loading) {
     return (
-      <main className="page-shell">
+      <main id="main-content" className="page-shell" tabIndex={-1}>
         <div className="state-panel" role="status">
-          <h2>Loading game review...</h2>
+          <h1>Loading game review...</h1>
           <p>Reading PGN and stored Stockfish evaluations.</p>
         </div>
       </main>
@@ -230,9 +269,9 @@ export function GameReviewPage() {
 
   if (error || !game || !parsedGame) {
     return (
-      <main className="page-shell">
+      <main id="main-content" className="page-shell" tabIndex={-1}>
         <div className="state-panel" role="alert">
-          <h2>Unable to open game</h2>
+          <h1>Unable to open game</h1>
           <p>{error ?? 'This game could not be parsed.'}</p>
           <div className="state-actions">
             <Link to="/" className="btn btn-primary">
@@ -244,43 +283,29 @@ export function GameReviewPage() {
     );
   }
 
-  const sideToMove =
-    parsedGame.fens[currentPly]?.split(/\s+/)[1] === 'b' ? 'b' : 'w';
-
-  const topPlayer =
-    orientation === 'white'
-      ? {
-          name: game.black_player,
-          rating: game.black_rating,
-          clock: blackClockRemaining,
-          active: sideToMove === 'b' && currentPly < totalPlies,
-        }
-      : {
-          name: game.white_player,
-          rating: game.white_rating,
-          clock: whiteClockRemaining,
-          active: sideToMove === 'w' && currentPly < totalPlies,
-        };
-
-  const bottomPlayer =
-    orientation === 'white'
-      ? {
-          name: game.white_player,
-          rating: game.white_rating,
-          clock: whiteClockRemaining,
-          active: sideToMove === 'w' && currentPly < totalPlies,
-        }
-      : {
-          name: game.black_player,
-          rating: game.black_rating,
-          clock: blackClockRemaining,
-          active: sideToMove === 'b' && currentPly < totalPlies,
-        };
+  const sideToMove = getFenTurn(parsedGame.fens[currentPly]);
+  const whitePlayerProps = {
+    name: game.white_player,
+    rating: game.white_rating,
+    clock: whiteClockRemaining,
+    active: sideToMove === 'w' && currentPly < totalPlies,
+  };
+  const blackPlayerProps = {
+    name: game.black_player,
+    rating: game.black_rating,
+    clock: blackClockRemaining,
+    active: sideToMove === 'b' && currentPly < totalPlies,
+  };
+  const topPlayer = orientation === 'white' ? blackPlayerProps : whitePlayerProps;
+  const bottomPlayer = orientation === 'white' ? whitePlayerProps : blackPlayerProps;
 
   const isReviewed = analyses.length > 0;
 
   return (
-    <main className="workspace-grid">
+    <main id="main-content" className="workspace-grid" tabIndex={-1}>
+      <h1 className="sr-only">
+        {game.white_player} vs {game.black_player} Post-Game Review
+      </h1>
       <section className="board-column" aria-label="Post-game replay board">
         <div className="board-stage">
           <PlayerBar {...topPlayer} showClock={parsedGame.clocks.hasClocks} />
@@ -301,10 +326,10 @@ export function GameReviewPage() {
                 position={parsedGame.fens[currentPly] ?? parsedGame.fens[0]}
                 boardOrientation={orientation}
                 arePiecesDraggable={false}
-                customLightSquareStyle={{ backgroundColor: 'var(--board-light)' }}
-                customDarkSquareStyle={{ backgroundColor: 'var(--board-dark)' }}
+                customLightSquareStyle={BOARD_LIGHT_SQUARE_STYLE}
+                customDarkSquareStyle={BOARD_DARK_SQUARE_STYLE}
                 customSquareStyles={lastMoveStyles}
-                animationDuration={140}
+                animationDuration={reducedMotion ? 0 : 140}
               />
             </div>
           </div>
@@ -313,16 +338,23 @@ export function GameReviewPage() {
         </div>
       </section>
 
-      <aside className="panel-column" aria-label="Game review panel">
+      <section className="panel-column" aria-label="Game review panel">
         <div className="panel-tabs" role="tablist" aria-label="Review sections">
-          {(['moves', 'info', 'openings'] as const).map((tab) => (
+          {REVIEW_TABS.map((tab) => (
             <button
               key={tab}
+              ref={(el) => {
+                tabRefs.current[tab] = el;
+              }}
               type="button"
               role="tab"
+              id={`review-tab-${tab}`}
               aria-selected={activeTab === tab}
+              aria-controls={`review-panel-${tab}`}
+              tabIndex={activeTab === tab ? 0 : -1}
               className={`panel-tab${activeTab === tab ? ' active' : ''}`}
               onClick={() => setActiveTab(tab)}
+              onKeyDown={handleTabKeyDown}
             >
               {tab === 'moves' ? 'Moves' : tab === 'info' ? 'Info' : 'Openings'}
             </button>
@@ -336,7 +368,12 @@ export function GameReviewPage() {
           <span className="engine-badge">Stockfish WASM · Post-Game</span>
         </div>
 
-        <div className="panel-scroll">
+        <div
+          id={`review-panel-${activeTab}`}
+          role="tabpanel"
+          aria-labelledby={`review-tab-${activeTab}`}
+          className="panel-scroll"
+        >
           {activeTab === 'moves' && (
             <MovesListTab
               fullMoveRows={fullMoveRows}
@@ -389,7 +426,7 @@ export function GameReviewPage() {
           }
           onReset={resetPlayback}
         />
-      </aside>
+      </section>
     </main>
   );
 }

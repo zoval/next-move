@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { GameRecord } from '../../types';
 import {
   buildFullMoveRows,
+  CLASSIFICATION_ORDER,
+  createEmptyClassificationCounts,
+  formatAccuracy,
+  getFenTurn,
   getInitials,
   isSafeHttpsUrl,
   parseGameForReview,
@@ -145,6 +149,28 @@ describe('review constants helpers', () => {
       expect(isSafeHttpsUrl('https://user:pass@chess.com/game/1')).toBe(false);
       expect(isSafeHttpsUrl('https://evilchess.com/game/live/12345')).toBe(false);
       expect(isSafeHttpsUrl('not-a-valid-url')).toBe(false);
+    });
+  });
+
+  describe('formatAccuracy, getFenTurn, and createEmptyClassificationCounts', () => {
+    it('formats non-null accuracies to one decimal and falls back on null', () => {
+      expect(formatAccuracy(94.26)).toBe('94.3%');
+      expect(formatAccuracy(null)).toBe('--');
+      expect(formatAccuracy(null, 'N/A')).toBe('N/A');
+    });
+
+    it('extracts active side from FEN strings', () => {
+      expect(getFenTurn('4k3/8/8/8/8/8/4P3/4K3 b - - 0 1')).toBe('b');
+      expect(getFenTurn('4k3/8/8/8/8/8/4P3/4K3 w - - 0 1')).toBe('w');
+      expect(getFenTurn(undefined)).toBe('w');
+    });
+
+    it('initializes all classification buckets to zero', () => {
+      const counts = createEmptyClassificationCounts();
+      expect(Object.keys(counts)).toEqual(CLASSIFICATION_ORDER);
+      for (const key of CLASSIFICATION_ORDER) {
+        expect(counts[key]).toBe(0);
+      }
     });
   });
 });

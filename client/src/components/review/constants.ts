@@ -3,7 +3,8 @@ import { detectOpening, type DetectedOpening } from '../../lib/openings';
 import { parsePgnClocks } from '../../lib/pgnClockParser';
 import type { GameRecord, MoveClassification } from '../../types';
 
-const DEFAULT_START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+export const DEFAULT_START_FEN =
+  'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 
 export const CLASSIFICATION_ORDER: MoveClassification[] = [
   'book',
@@ -49,6 +50,27 @@ export function getInitials(name: string): string {
   return clean.slice(0, 2).toUpperCase();
 }
 
+export function formatAccuracy(val: number | null, fallback = '--'): string {
+  return val !== null ? `${val.toFixed(1)}%` : fallback;
+}
+
+export function getFenTurn(fen: string | undefined): 'w' | 'b' {
+  return fen?.split(/\s+/)[1] === 'b' ? 'b' : 'w';
+}
+
+export function resolvePgnStartFen(chess: Chess, verboseMoves: Move[]): string {
+  return verboseMoves[0]?.before ?? (chess.header().FEN || DEFAULT_START_FEN);
+}
+
+export function createEmptyClassificationCounts(): Record<MoveClassification, number> {
+  const counts = {} as Record<MoveClassification, number>;
+  for (const cls of CLASSIFICATION_ORDER) {
+    counts[cls] = 0;
+  }
+  return counts;
+}
+
+// Restrict external_url to credential-free HTTPS chess.com hosts before rendering in <a href>.
 export function isSafeHttpsUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
@@ -73,8 +95,8 @@ export function parseGameForReview(game: GameRecord): ParsedGameData | null {
   }
 
   const verboseMoves = chess.history({ verbose: true });
-  const startFen = verboseMoves[0]?.before ?? (chess.header().FEN || DEFAULT_START_FEN);
-  const startsWithBlack = startFen.split(/\s+/)[1] === 'b';
+  const startFen = resolvePgnStartFen(chess, verboseMoves);
+  const startsWithBlack = getFenTurn(startFen) === 'b';
   const fens: string[] = [startFen];
   for (const m of verboseMoves) {
     fens.push(m.after);

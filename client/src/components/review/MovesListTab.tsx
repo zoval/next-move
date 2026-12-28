@@ -1,6 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import type { Move } from 'chess.js';
-import { formatMoveDuration, type parsePgnClocks } from '../../lib/pgnClockParser';
+import {
+  formatMoveDuration,
+  type PlyClockInfo,
+  type parsePgnClocks,
+} from '../../lib/pgnClockParser';
 import type { MoveAnalysisRecord, MoveClassification } from '../../types';
 import { CLASSIFICATION_LABELS, type FullMoveRow } from './constants';
 
@@ -20,6 +24,86 @@ interface MovesListTabProps {
   onSelectPly: (ply: number) => void;
 }
 
+function computeTimeWidthPct(
+  clock: PlyClockInfo | undefined,
+  maxSpent: number
+): number {
+  if (clock?.spentSeconds === null || clock?.spentSeconds === undefined) {
+    return 0;
+  }
+  return Math.max(4, Math.min(100, (clock.spentSeconds / maxSpent) * 100));
+}
+
+function MoveCellButton({
+  move,
+  ply,
+  analysis,
+  isActive,
+  activeMoveRef,
+  onSelectPly,
+}: {
+  move: Move | null;
+  ply: number | null;
+  analysis: MoveAnalysisRecord | undefined;
+  isActive: boolean;
+  activeMoveRef: RefObject<HTMLButtonElement | null>;
+  onSelectPly: (ply: number) => void;
+}) {
+  if (!move || ply === null) {
+    return <span />;
+  }
+
+  return (
+    <button
+      ref={isActive ? activeMoveRef : null}
+      type="button"
+      aria-current={isActive ? 'step' : undefined}
+      className={`move-cell-btn${isActive ? ' active' : ''}`}
+      onClick={() => onSelectPly(ply)}
+      title={
+        analysis
+          ? `${move.san}: ${CLASSIFICATION_LABELS[analysis.classification]} (${analysis.accuracy.toFixed(1)}%)`
+          : move.san
+      }
+    >
+      {analysis && (
+        <span
+          className={`cls-marker bg-cls-${analysis.classification}`}
+          aria-hidden="true"
+        />
+      )}
+      <span>{move.san}</span>
+      {analysis && TAGGED_CLASSIFICATIONS.has(analysis.classification) && (
+        <span className={`cls-tag-text cls-${analysis.classification}`}>
+          {CLASSIFICATION_LABELS[analysis.classification]}
+        </span>
+      )}
+    </button>
+  );
+}
+
+function TimeBarRow({
+  fillClass,
+  clock,
+  maxSpent,
+}: {
+  fillClass: 'time-bar-fill-white' | 'time-bar-fill-black';
+  clock: PlyClockInfo | undefined;
+  maxSpent: number;
+}) {
+  const widthPct = computeTimeWidthPct(clock, maxSpent);
+  return (
+    <div className="time-bar-row">
+      <div className="time-bar-track" aria-hidden="true">
+        <div className={fillClass} style={{ width: `${widthPct}%` }} />
+      </div>
+      <span className="time-bar-label">
+        {formatMoveDuration(clock?.spentSeconds ?? null)}
+      </span>
+    </div>
+  );
+}
+
 export function MovesListTab({
   fullMoveRows,
   moves,
@@ -30,7 +114,6 @@ export function MovesListTab({
 }: MovesListTabProps) {
   const activeMoveRef = useRef<HTMLButtonElement | null>(null);
 
-  // Keep active move visible in the scrollable scoresheet
   useEffect(() => {
     activeMoveRef.current?.scrollIntoView({ block: 'nearest' });
   }, [currentPly]);
@@ -40,28 +123,14 @@ export function MovesListTab({
       {fullMoveRows.map((row) => {
         const whiteMove = row.whitePly !== null ? moves[row.whitePly - 1] : null;
         const blackMove = row.blackPly !== null ? moves[row.blackPly - 1] : null;
-
         const whiteAnalysis =
           row.whitePly !== null ? analysisByPly.get(row.whitePly) : undefined;
         const blackAnalysis =
           row.blackPly !== null ? analysisByPly.get(row.blackPly) : undefined;
-
         const whiteClock =
           row.whitePly !== null ? clocks.perPly[row.whitePly - 1] : undefined;
         const blackClock =
           row.blackPly !== null ? clocks.perPly[row.blackPly - 1] : undefined;
-
-        const maxSpent = clocks.maxSpentSeconds;
-        const whiteWidthPct =
-          whiteClock?.spentSeconds !== null &&
-          whiteClock?.spentSeconds !== undefined
-            ? Math.max(4, Math.min(100, (whiteClock.spentSeconds / maxSpent) * 100))
-            : 0;
-        const blackWidthPct =
-          blackClock?.spentSeconds !== null &&
-          blackClock?.spentSeconds !== undefined
-            ? Math.max(4, Math.min(100, (blackClock.spentSeconds / maxSpent) * 100))
-            : 0;
 
         return (
           <div
@@ -70,77 +139,24 @@ export function MovesListTab({
           >
             <span className="move-num">{row.moveNum}.</span>
 
-            {whiteMove && row.whitePly !== null ? (
-              <button
-                ref={currentPly === row.whitePly ? activeMoveRef : null}
-                type="button"
-                aria-current={currentPly === row.whitePly ? 'step' : undefined}
-                className={`move-cell-btn${
-                  currentPly === row.whitePly ? ' active' : ''
-                }`}
-                onClick={() => onSelectPly(row.whitePly!)}
-                title={
-                  whiteAnalysis
-                    ? `${whiteMove.san}: ${CLASSIFICATION_LABELS[whiteAnalysis.classification]} (${whiteAnalysis.accuracy.toFixed(1)}%)`
-                    : whiteMove.san
-                }
-              >
-                {whiteAnalysis && (
-                  <span
-                    className={`cls-marker bg-cls-${whiteAnalysis.classification}`}
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{whiteMove.san}</span>
-                {whiteAnalysis &&
-                  TAGGED_CLASSIFICATIONS.has(whiteAnalysis.classification) && (
-                    <span
-                      className={`cls-tag-text cls-${whiteAnalysis.classification}`}
-                    >
-                      {CLASSIFICATION_LABELS[whiteAnalysis.classification]}
-                    </span>
-                  )}
-              </button>
-            ) : (
-              <span />
-            )}
+            <MoveCellButton
+              move={whiteMove}
+              ply={row.whitePly}
+              analysis={whiteAnalysis}
+              isActive={currentPly === row.whitePly}
+              activeMoveRef={activeMoveRef}
+              onSelectPly={onSelectPly}
+            />
 
-            {blackMove && row.blackPly !== null ? (
-              <button
-                ref={currentPly === row.blackPly ? activeMoveRef : null}
-                type="button"
-                aria-current={currentPly === row.blackPly ? 'step' : undefined}
-                className={`move-cell-btn${
-                  currentPly === row.blackPly ? ' active' : ''
-                }`}
-                onClick={() => onSelectPly(row.blackPly!)}
-                title={
-                  blackAnalysis
-                    ? `${blackMove.san}: ${CLASSIFICATION_LABELS[blackAnalysis.classification]} (${blackAnalysis.accuracy.toFixed(1)}%)`
-                    : blackMove.san
-                }
-              >
-                {blackAnalysis && (
-                  <span
-                    className={`cls-marker bg-cls-${blackAnalysis.classification}`}
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{blackMove.san}</span>
-                {blackAnalysis &&
-                  TAGGED_CLASSIFICATIONS.has(blackAnalysis.classification) && (
-                    <span
-                      className={`cls-tag-text cls-${blackAnalysis.classification}`}
-                    >
-                      {CLASSIFICATION_LABELS[blackAnalysis.classification]}
-                    </span>
-                  )}
-              </button>
-            ) : (
-              <span />
-            )}
+            <MoveCellButton
+              move={blackMove}
+              ply={row.blackPly}
+              analysis={blackAnalysis}
+              isActive={currentPly === row.blackPly}
+              activeMoveRef={activeMoveRef}
+              onSelectPly={onSelectPly}
+            />
 
-            {/* Time-to-Move Stack for BOTH White (top) and Black (bottom) */}
             {clocks.hasClocks && (
               <div
                 className="dual-time-stack"
@@ -148,30 +164,18 @@ export function MovesListTab({
                 aria-label={`Move ${row.moveNum} thinking times`}
               >
                 {row.whitePly !== null && (
-                  <div className="time-bar-row">
-                    <div className="time-bar-track" aria-hidden="true">
-                      <div
-                        className="time-bar-fill-white"
-                        style={{ width: `${whiteWidthPct}%` }}
-                      />
-                    </div>
-                    <span className="time-bar-label">
-                      {formatMoveDuration(whiteClock?.spentSeconds ?? null)}
-                    </span>
-                  </div>
+                  <TimeBarRow
+                    fillClass="time-bar-fill-white"
+                    clock={whiteClock}
+                    maxSpent={clocks.maxSpentSeconds}
+                  />
                 )}
                 {row.blackPly !== null && (
-                  <div className="time-bar-row">
-                    <div className="time-bar-track" aria-hidden="true">
-                      <div
-                        className="time-bar-fill-black"
-                        style={{ width: `${blackWidthPct}%` }}
-                      />
-                    </div>
-                    <span className="time-bar-label">
-                      {formatMoveDuration(blackClock?.spentSeconds ?? null)}
-                    </span>
-                  </div>
+                  <TimeBarRow
+                    fillClass="time-bar-fill-black"
+                    clock={blackClock}
+                    maxSpent={clocks.maxSpentSeconds}
+                  />
                 )}
               </div>
             )}

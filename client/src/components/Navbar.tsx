@@ -40,10 +40,18 @@ export function Navbar({ theme, onToggleTheme }: NavbarProps) {
 
         {user && (
           <nav className="nav-links" aria-label="Primary navigation">
-            <Link to="/" className={`nav-link${isGames ? ' active' : ''}`}>
+            <Link
+              to="/"
+              className={`nav-link${isGames ? ' active' : ''}`}
+              aria-current={isGames ? 'page' : undefined}
+            >
               Games
             </Link>
-            <Link to="/log" className={`nav-link${isLog ? ' active' : ''}`}>
+            <Link
+              to="/log"
+              className={`nav-link${isLog ? ' active' : ''}`}
+              aria-current={isLog ? 'page' : undefined}
+            >
               Log Game
             </Link>
           </nav>

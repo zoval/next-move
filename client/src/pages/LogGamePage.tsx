@@ -1,20 +1,30 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Chess } from 'chess.js';
 import { Chessboard } from 'react-chessboard';
 import { useContainerWidth } from '../hooks/useContainerWidth';
+import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
 import { saveManualGame } from '../lib/api';
 import type { GameResult } from '../types';
 
-/**
- * Manual Game Logger (/log)
- * Strict Fair-Play Boundary: Stockfish is NEVER imported or instantiated on this route.
- * Moves are recorded first, and post-game review only unlocks after saving a completed game.
- */
+type EntryMode = 'board' | 'pgn';
+
+const ENTRY_MODES: EntryMode[] = ['board', 'pgn'];
+const BOARD_LIGHT_SQUARE_STYLE = { backgroundColor: 'var(--board-light)' };
+const BOARD_DARK_SQUARE_STYLE = { backgroundColor: 'var(--board-dark)' };
+
+function cloneChessFromPgn(pgn: string): Chess {
+  const clone = new Chess();
+  if (pgn) clone.loadPgn(pgn);
+  return clone;
+}
+
+// Manual Game Logger (/log): Stockfish must never be imported or instantiated on this route.
 export function LogGamePage() {
   const navigate = useNavigate();
+  const reducedMotion = usePrefersReducedMotion();
   const { ref: boardFrameRef, width: boardWidth } = useContainerWidth(480);
-  const [entryMode, setEntryMode] = useState<'board' | 'pgn'>('board');
+  const [entryMode, setEntryMode] = useState<EntryMode>('board');
   const [game, setGame] = useState<Chess>(() => new Chess());
   const [pgnText, setPgnText] = useState('');
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
@@ -30,6 +40,15 @@ export function LogGamePage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const tabRefs = useRef<Record<EntryMode, HTMLButtonElement | null>>({
+    board: null,
+    pgn: null,
+  });
+
+  useEffect(() => {
+    document.title = 'Log Completed Game | Next Move';
+  }, []);
+
   const history = game.history();
 
   const moveRows = useMemo(() => {
@@ -44,11 +63,29 @@ export function LogGamePage() {
     return rows;
   }, [history]);
 
+  const handleModeKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const idx = ENTRY_MODES.indexOf(entryMode);
+    let nextIdx = idx;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      nextIdx = (idx + 1) % ENTRY_MODES.length;
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      nextIdx = 0;
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      nextIdx = ENTRY_MODES.length - 1;
+    } else {
+      return;
+    }
+    const nextMode = ENTRY_MODES[nextIdx];
+    setEntryMode(nextMode);
+    tabRefs.current[nextMode]?.focus();
+  };
+
   const onPieceDrop = (sourceSquare: string, targetSquare: string): boolean => {
-    if (entryMode !== 'board') return false;
-    const clone = new Chess();
-    const currentPgn = game.pgn();
-    if (currentPgn) clone.loadPgn(currentPgn);
+    if (entryMode !== 'board' || saving) return false;
+    const clone = cloneChessFromPgn(game.pgn());
 
     try {
       const moved = clone.move({
@@ -67,9 +104,7 @@ export function LogGamePage() {
   };
 
   const handleUndo = () => {
-    const clone = new Chess();
-    const currentPgn = game.pgn();
-    if (currentPgn) clone.loadPgn(currentPgn);
+    const clone = cloneChessFromPgn(game.pgn());
     clone.undo();
     setGame(clone);
     setPgnText(clone.pgn());
@@ -93,7 +128,6 @@ export function LogGamePage() {
       setGame(parsed);
       setError(null);
 
-      // Auto-fill headers if present in pasted PGN
       const headers = parsed.header();
       if (headers.White && !whitePlayer) setWhitePlayer(headers.White);
       if (headers.Black && !blackPlayer) setBlackPlayer(headers.Black);
@@ -106,7 +140,7 @@ export function LogGamePage() {
       }
       if (headers.TimeControl && !timeControl) setTimeControl(headers.TimeControl);
     } catch {
-      // Keep raw PGN text so the user can finish typing/pasting
+      // Keep raw PGN text so the user can finish typing or pasting.
     }
   };
 
@@ -154,7 +188,7 @@ export function LogGamePage() {
   };
 
   return (
-    <main className="workspace-grid">
+    <main id="main-content" className="workspace-grid" tabIndex={-1}>
       <section className="board-column" aria-label="Interactive move logging board">
         <div className="board-stage">
           <div className="board-frame" ref={boardFrameRef}>
@@ -164,10 +198,10 @@ export function LogGamePage() {
               position={game.fen()}
               boardOrientation={orientation}
               onPieceDrop={onPieceDrop}
-              arePiecesDraggable={entryMode === 'board'}
-              customLightSquareStyle={{ backgroundColor: 'var(--board-light)' }}
-              customDarkSquareStyle={{ backgroundColor: 'var(--board-dark)' }}
-              animationDuration={140}
+              arePiecesDraggable={entryMode === 'board' && !saving}
+              customLightSquareStyle={BOARD_LIGHT_SQUARE_STYLE}
+              customDarkSquareStyle={BOARD_DARK_SQUARE_STYLE}
+              animationDuration={reducedMotion ? 0 : 140}
             />
           </div>
 
@@ -176,7 +210,7 @@ export function LogGamePage() {
               type="button"
               className="btn btn-subtle btn-sm"
               onClick={handleUndo}
-              disabled={history.length === 0 || entryMode !== 'board'}
+              disabled={saving || history.length === 0 || entryMode !== 'board'}
             >
               Undo Move
             </button>
@@ -186,6 +220,7 @@ export function LogGamePage() {
               onClick={() =>
                 setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))
               }
+              disabled={saving}
             >
               Flip Board
             </button>
@@ -193,7 +228,7 @@ export function LogGamePage() {
               type="button"
               className="btn btn-subtle btn-sm"
               onClick={handleReset}
-              disabled={history.length === 0 && !pgnText}
+              disabled={saving || (history.length === 0 && !pgnText)}
             >
               Reset
             </button>
@@ -212,20 +247,36 @@ export function LogGamePage() {
 
         <div className="mode-switch" role="tablist" aria-label="Move entry method">
           <button
+            ref={(el) => {
+              tabRefs.current.board = el;
+            }}
             type="button"
             role="tab"
+            id="log-tab-board"
             aria-selected={entryMode === 'board'}
+            aria-controls="log-entry-panel"
+            tabIndex={entryMode === 'board' ? 0 : -1}
             className={`mode-switch-btn${entryMode === 'board' ? ' active' : ''}`}
             onClick={() => setEntryMode('board')}
+            onKeyDown={handleModeKeyDown}
+            disabled={saving}
           >
             Interactive Board
           </button>
           <button
+            ref={(el) => {
+              tabRefs.current.pgn = el;
+            }}
             type="button"
             role="tab"
+            id="log-tab-pgn"
             aria-selected={entryMode === 'pgn'}
+            aria-controls="log-entry-panel"
+            tabIndex={entryMode === 'pgn' ? 0 : -1}
             className={`mode-switch-btn${entryMode === 'pgn' ? ' active' : ''}`}
             onClick={() => setEntryMode('pgn')}
+            onKeyDown={handleModeKeyDown}
+            disabled={saving}
           >
             Paste PGN
           </button>
@@ -237,36 +288,50 @@ export function LogGamePage() {
           </div>
         )}
 
-        {entryMode === 'pgn' ? (
-          <div className="form-field">
-            <label htmlFor="pgn-textarea">PGN Moves</label>
-            <textarea
-              id="pgn-textarea"
-              className="textarea-field"
-              placeholder="1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 ..."
-              value={pgnText}
-              onChange={(e) => handleLoadPgnPreview(e.target.value)}
-            />
-          </div>
-        ) : (
-          <div className="form-field">
-            <label>Recorded Moves ({history.length} plies)</label>
-            <div className="mini-scoresheet" aria-live="polite">
-              {moveRows.length === 0 ? (
-                <span style={{ color: 'var(--ink-muted)' }}>
-                  Drag pieces on the board to record moves.
-                </span>
-              ) : (
-                moveRows.map((row) => (
-                  <span key={row.num} style={{ marginRight: 12, display: 'inline-block' }}>
-                    <strong style={{ color: 'var(--ink-muted)' }}>{row.num}.</strong>{' '}
-                    {row.white} {row.black ?? ''}
-                  </span>
-                ))
-              )}
+        <div
+          id="log-entry-panel"
+          role="tabpanel"
+          aria-labelledby={entryMode === 'board' ? 'log-tab-board' : 'log-tab-pgn'}
+        >
+          {entryMode === 'pgn' ? (
+            <div className="form-field">
+              <label htmlFor="pgn-textarea">PGN Moves</label>
+              <textarea
+                id="pgn-textarea"
+                className="textarea-field"
+                placeholder="1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 ..."
+                value={pgnText}
+                onChange={(e) => handleLoadPgnPreview(e.target.value)}
+                disabled={saving}
+              />
             </div>
-          </div>
-        )}
+          ) : (
+            <div className="form-field">
+              <span id="recorded-moves-label" className="field-label">
+                Recorded Moves ({history.length} plies)
+              </span>
+              <div
+                className="mini-scoresheet"
+                role="region"
+                aria-labelledby="recorded-moves-label"
+                aria-live="polite"
+              >
+                {moveRows.length === 0 ? (
+                  <span className="scoresheet-empty">
+                    Drag pieces on the board to record moves.
+                  </span>
+                ) : (
+                  moveRows.map((row) => (
+                    <span key={row.num} className="scoresheet-move">
+                      <strong className="scoresheet-num">{row.num}.</strong>{' '}
+                      {row.white} {row.black ?? ''}
+                    </span>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
 
         <form className="form-grid" onSubmit={handleSubmit}>
           <div className="form-row-2">
@@ -279,6 +344,7 @@ export function LogGamePage() {
                 placeholder="White player name"
                 value={whitePlayer}
                 onChange={(e) => setWhitePlayer(e.target.value)}
+                disabled={saving}
               />
             </div>
             <div className="form-field">
@@ -290,6 +356,7 @@ export function LogGamePage() {
                 placeholder="e.g. 1400"
                 value={whiteRating}
                 onChange={(e) => setWhiteRating(e.target.value)}
+                disabled={saving}
               />
             </div>
           </div>
@@ -304,6 +371,7 @@ export function LogGamePage() {
                 placeholder="Black player name"
                 value={blackPlayer}
                 onChange={(e) => setBlackPlayer(e.target.value)}
+                disabled={saving}
               />
             </div>
             <div className="form-field">
@@ -315,6 +383,7 @@ export function LogGamePage() {
                 placeholder="e.g. 1420"
                 value={blackRating}
                 onChange={(e) => setBlackRating(e.target.value)}
+                disabled={saving}
               />
             </div>
           </div>
@@ -327,6 +396,7 @@ export function LogGamePage() {
                 className="select-field"
                 value={result}
                 onChange={(e) => setResult(e.target.value as GameResult)}
+                disabled={saving}
               >
                 <option value="1-0">1-0 (White won)</option>
                 <option value="0-1">0-1 (Black won)</option>
@@ -341,6 +411,7 @@ export function LogGamePage() {
                 className="input-field"
                 value={playedAt}
                 onChange={(e) => setPlayedAt(e.target.value)}
+                disabled={saving}
               />
             </div>
           </div>
@@ -354,6 +425,7 @@ export function LogGamePage() {
               placeholder="e.g. 600 or 180+2"
               value={timeControl}
               onChange={(e) => setTimeControl(e.target.value)}
+              disabled={saving}
             />
           </div>
 

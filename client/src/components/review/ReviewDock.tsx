@@ -1,5 +1,6 @@
 import type { AnalysisProgress } from '../../lib/analyzer';
 import type { GameRecord } from '../../types';
+import { formatAccuracy } from './constants';
 
 interface ReviewDockProps {
   game: GameRecord;
@@ -49,13 +50,13 @@ export function ReviewDock({
   return (
     <div className="review-dock">
       {analysisError && (
-        <div className="banner-error" role="alert" style={{ marginBottom: 0 }}>
+        <div className="banner-error banner-flush" role="alert">
           {analysisError}
         </div>
       )}
 
       {analyzing && progress ? (
-        <div className="progress-box" role="status" aria-live="polite">
+        <div className="progress-box">
           <div className="progress-head">
             <span>
               Analyzing ply {progress.currentPly} of {progress.totalPlies}
@@ -69,7 +70,14 @@ export function ReviewDock({
               Cancel
             </button>
           </div>
-          <div className="progress-track">
+          <div
+            className="progress-track"
+            role="progressbar"
+            aria-label="Stockfish analysis progress"
+            aria-valuemin={0}
+            aria-valuemax={Math.max(1, progress.totalPlies)}
+            aria-valuenow={progress.currentPly}
+          >
             <div
               className="progress-fill"
               style={{
@@ -92,17 +100,11 @@ export function ReviewDock({
                 <span className="cls-excellent">{totalExcellent} Excellent</span>
                 <span>·</span>
                 <strong>
-                  {game.white_accuracy !== null
-                    ? `${game.white_accuracy.toFixed(1)}%`
-                    : '--'}{' '}
-                  /{' '}
-                  {game.black_accuracy !== null
-                    ? `${game.black_accuracy.toFixed(1)}%`
-                    : '--'}
+                  {formatAccuracy(game.white_accuracy)} / {formatAccuracy(game.black_accuracy)}
                 </strong>
               </>
             ) : (
-              <span style={{ color: 'var(--ink-muted)' }}>
+              <span className="summary-muted">
                 Completed game ready for Stockfish WASM post-game review
               </span>
             )}

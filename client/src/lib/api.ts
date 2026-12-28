@@ -1,9 +1,10 @@
 import type {
   AuthUser,
   GameRecord,
-  GameResult,
   MoveAnalysisRecord,
   PaginatedGamesResponse,
+  SaveAnalysisInput,
+  SaveManualGameInput,
   SyncChessComResult,
 } from '../types';
 
@@ -43,11 +44,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
 
+  // Rethrow AbortError on mid-body cancellation so callers do not treat an aborted 200 as {}.
   const data = (await res.json().catch((err: unknown) => {
     if (isAbortError(err)) throw err;
     return {};
   })) as T & { error?: string };
   if (!res.ok) {
+    // Exclude auth endpoints so invalid login or session-probe 401s do not wipe active state.
     if (
       res.status === 401 &&
       unauthorizedHandler &&
@@ -138,16 +141,7 @@ export async function fetchGameDetail(
 }
 
 export async function saveManualGame(
-  payload: {
-    whitePlayer: string;
-    blackPlayer: string;
-    whiteRating?: number | null;
-    blackRating?: number | null;
-    result: GameResult;
-    timeControl?: string | null;
-    playedAt?: string;
-    pgn: string;
-  },
+  payload: SaveManualGameInput,
   signal?: AbortSignal
 ): Promise<GameRecord> {
   const data = await request<{ game: GameRecord }>('/games/manual', {
@@ -175,11 +169,7 @@ export async function syncChessComGames(
 
 export async function persistGameAnalysis(
   gameId: number,
-  payload: {
-    whiteAccuracy: number;
-    blackAccuracy: number;
-    moves: MoveAnalysisRecord[];
-  },
+  payload: SaveAnalysisInput,
   signal?: AbortSignal
 ): Promise<{ game: GameRecord; analyses: MoveAnalysisRecord[] }> {
   return request<{ game: GameRecord; analyses: MoveAnalysisRecord[] }>(

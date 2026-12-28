@@ -1,6 +1,11 @@
 import { Chess } from 'chess.js';
 import type { MoveAnalysisRecord } from '../types';
 import {
+  DEFAULT_START_FEN,
+  getFenTurn,
+  resolvePgnStartFen,
+} from '../components/review/constants';
+import {
   classifyMove,
   computePlayerAccuracies,
   type EngineEval,
@@ -21,7 +26,6 @@ export interface PostGameAnalysisOutput {
 
 const INIT_TIMEOUT_MS = 15_000;
 const PLY_TIMEOUT_MS = 30_000;
-const DEFAULT_START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 
 class StockfishUciClient {
   private worker: Worker;
@@ -61,6 +65,7 @@ class StockfishUciClient {
       if (line.startsWith('info ') && line.includes(' score ')) {
         const mateMatch = line.match(/score mate (-?\d+)/);
         const cpMatch = line.match(/score cp (-?\d+)/);
+        // UCI reports scores from side-to-move perspective; normalize to White.
         const sign = this.sideToMove === 'w' ? 1 : -1;
 
         if (mateMatch) {
@@ -101,6 +106,7 @@ class StockfishUciClient {
     };
   }
 
+  // worker.terminate() fires no callbacks, so reject both init and eval promises explicitly.
   private failPending(err: Error): void {
     if (this.readyTimer !== null) {
       clearTimeout(this.readyTimer);
@@ -164,6 +170,7 @@ class StockfishUciClient {
         this.failPending(new Error('Stockfish evaluation timed out.'));
       }, PLY_TIMEOUT_MS);
 
+      // Send explicit FEN when non-standard so [FEN]/[SetUp "1"] and Black-first PGNs analyze accurately.
       const useCustomFen = Boolean(startFen && startFen !== DEFAULT_START_FEN);
       const basePos = useCustomFen ? `position fen ${startFen}` : 'position startpos';
       const positionCmd =
@@ -183,10 +190,7 @@ class StockfishUciClient {
   }
 }
 
-/**
- * Runs post-game Stockfish WASM analysis in a browser Web Worker for a completed game.
- * Only ever invoked from the Post-Game Reviewer (/games/:id).
- */
+// Fair-play boundary: invoked only from /games/:id on persisted completed games.
 export async function runPostGameAnalysis(params: {
   pgn: string;
   depth?: number;
@@ -207,9 +211,8 @@ export async function runPostGameAnalysis(params: {
     throw new Error('Cannot analyze an empty game.');
   }
 
-  const startFen =
-    verboseMoves[0]?.before ?? (chess.header().FEN || DEFAULT_START_FEN);
-  const startTurn: 'w' | 'b' = startFen.split(/\s+/)[1] === 'b' ? 'b' : 'w';
+  const startFen = resolvePgnStartFen(chess, verboseMoves);
+  const startTurn = getFenTurn(startFen);
 
   if (params.signal?.aborted) {
     throw new Error('Analysis cancelled.');
@@ -229,7 +232,6 @@ export async function runPostGameAnalysis(params: {
     await engine.init();
 
     const uciHistory: string[] = [];
-    // Evaluate starting position (ply 0)
     let prevEval: EngineEval = await engine.evaluatePosition(
       [],
       startTurn,
@@ -255,7 +257,7 @@ export async function runPostGameAnalysis(params: {
 
       const nextTurn: 'w' | 'b' = move.color === 'w' ? 'b' : 'w';
 
-      // Check if position after move is checkmate or stalemate (no engine search needed)
+      // Short-circuit terminal positions so Stockfish is not queried with no legal replies.
       const replay = new Chess(move.after);
       let afterEval: EngineEval;
       if (replay.isCheckmate()) {
@@ -264,7 +266,7 @@ export async function runPostGameAnalysis(params: {
           mate: move.color === 'w' ? 1 : -1,
           bestMove: null,
         };
-      } else if (replay.isDraw() || replay.isStalemate()) {
+      } else if (replay.isDraw()) {
         afterEval = { cp: 0, mate: null, bestMove: null };
       } else {
         afterEval = await engine.evaluatePosition(

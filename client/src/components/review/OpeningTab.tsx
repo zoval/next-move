@@ -12,18 +12,8 @@ export function OpeningTab({ opening, moves, totalPlies }: OpeningTabProps) {
     <div className="tab-content-pad">
       <div>
         <div className="accuracy-label">Detected Opening</div>
-        <h2
-          className="font-serif"
-          style={{
-            margin: '6px 0 4px',
-            fontSize: 26,
-            fontWeight: 500,
-            color: 'var(--ink-accent)',
-          }}
-        >
-          {opening.name}
-        </h2>
-        <div className="font-mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+        <h2 className="font-serif opening-heading">{opening.name}</h2>
+        <div className="font-mono opening-meta">
           ECO: {opening.eco} · Book plies matched: {opening.bookPlies}
         </div>
       </div>

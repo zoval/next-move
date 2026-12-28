@@ -1,9 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 
-/**
- * Measures the width of a container element responsively via a callback ref + ResizeObserver.
- * Works reliably even when the target element mounts asynchronously after data loading.
- */
+// Callback ref re-attaches ResizeObserver when the target mounts asynchronously after data loads.
 export function useContainerWidth(defaultWidth = 480) {
   const [node, setNode] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(defaultWidth);

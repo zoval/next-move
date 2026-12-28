@@ -25,7 +25,6 @@ export function useGamePlayback(totalPlies: number) {
     setCurrentPly(0);
   }, []);
 
-  // Auto-play timer
   useEffect(() => {
     if (!isPlaying) return;
     if (currentPly >= totalPlies) {
@@ -38,16 +37,17 @@ export function useGamePlayback(totalPlies: number) {
     return () => window.clearInterval(timer);
   }, [isPlaying, currentPly, totalPlies]);
 
-  // Keyboard navigation (ArrowLeft, ArrowRight, Home, End, Space)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // Skip playback shortcuts while editing form controls or navigating ARIA tabs.
       const target = e.target as HTMLElement | null;
       if (
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
-          target.isContentEditable)
+          target.isContentEditable ||
+          target.closest('[role="tablist"], [role="tab"]'))
       ) {
         return;
       }
@@ -69,6 +69,7 @@ export function useGamePlayback(totalPlies: number) {
         setIsPlaying(false);
         setCurrentPly(totalPlies);
       } else if (e.key === ' ' && totalPlies > 0) {
+        // Yield Space to focused interactive controls so native button/link activation works.
         if (target?.closest('button, a, [role="tab"], [role="button"]')) {
           return;
         }
@@ -85,7 +86,6 @@ export function useGamePlayback(totalPlies: number) {
     currentPly,
     setCurrentPly,
     isPlaying,
-    setIsPlaying,
     goToPly,
     togglePlay,
     resetPlayback,

@@ -23,7 +23,6 @@ interface AuthContextValue {
   login: (username: string, password: string) => Promise<AuthUser>;
   register: (username: string, password: string) => Promise<AuthUser>;
   logout: () => Promise<void>;
-  refreshUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -63,16 +62,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const refreshUser = useCallback(async () => {
-    try {
-      const currentUser = await fetchCurrentUser();
-      setUser(currentUser);
-    } catch (err: unknown) {
-      if (isAbortError(err)) return;
-      setUser(null);
-    }
-  }, []);
-
   const login = useCallback(async (username: string, password: string) => {
     const authenticatedUser = await loginUser({ username, password });
     setUser(authenticatedUser);
@@ -94,8 +83,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, loading, login, register, logout, refreshUser }),
-    [user, loading, login, register, logout, refreshUser]
+    () => ({ user, loading, login, register, logout }),
+    [user, loading, login, register, logout]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

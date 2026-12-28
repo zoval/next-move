@@ -2,6 +2,7 @@ import type { GameRecord, MoveClassification } from '../../types';
 import {
   CLASSIFICATION_LABELS,
   CLASSIFICATION_ORDER,
+  formatAccuracy,
   isSafeHttpsUrl,
 } from './constants';
 
@@ -24,29 +25,26 @@ export function GameInfoTab({
       <div className="accuracy-pair">
         <div className="accuracy-box">
           <div className="accuracy-label">White Accuracy</div>
-          <div className="accuracy-value">
-            {game.white_accuracy !== null
-              ? `${game.white_accuracy.toFixed(1)}%`
-              : '--'}
-          </div>
+          <div className="accuracy-value">{formatAccuracy(game.white_accuracy)}</div>
         </div>
         <div className="accuracy-box">
           <div className="accuracy-label">Black Accuracy</div>
-          <div className="accuracy-value">
-            {game.black_accuracy !== null
-              ? `${game.black_accuracy.toFixed(1)}%`
-              : '--'}
-          </div>
+          <div className="accuracy-value">{formatAccuracy(game.black_accuracy)}</div>
         </div>
       </div>
 
       {isReviewed ? (
         <table className="breakdown-table">
+          <caption className="sr-only">Move classification breakdown</caption>
           <thead>
             <tr>
-              <th>Classification</th>
-              <th className="num">White</th>
-              <th className="num">Black</th>
+              <th scope="col">Classification</th>
+              <th scope="col" className="num">
+                White
+              </th>
+              <th scope="col" className="num">
+                Black
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -54,8 +52,7 @@ export function GameInfoTab({
               <tr key={cls}>
                 <td>
                   <span
-                    className={`cls-marker bg-cls-${cls}`}
-                    style={{ marginRight: 8 }}
+                    className={`cls-marker cls-marker-inline bg-cls-${cls}`}
                     aria-hidden="true"
                   />
                   {CLASSIFICATION_LABELS[cls]}
@@ -67,7 +64,7 @@ export function GameInfoTab({
           </tbody>
         </table>
       ) : (
-        <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-muted)' }}>
+        <p className="tab-muted-note">
           Run Game Review below to calculate player accuracy and move
           classifications.
         </p>
@@ -101,7 +98,7 @@ export function GameInfoTab({
               href={game.external_url}
               target="_blank"
               rel="noopener noreferrer"
-              style={{ textDecoration: 'underline' }}
+              className="external-game-link"
             >
               Open on Chess.com
             </a>

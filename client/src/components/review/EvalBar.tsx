@@ -38,12 +38,7 @@ export function EvalBar({
           (!whiteAdvantage && orientation === 'black')
             ? 'bottom'
             : 'top'
-        }`}
-        style={{
-          color: whiteAdvantage
-            ? 'var(--eval-text-on-white)'
-            : 'var(--eval-text-on-black)',
-        }}
+        } ${whiteAdvantage ? 'on-white' : 'on-black'}`}
       >
         {evalLabel}
       </span>
