@@ -1,6 +1,6 @@
-# Next Move — Technical Documentation & Multi-User Scaling Study Guide
+# Next Move: Technical Documentation & Multi-User Scaling Study Guide
 
-> Comprehensive maintenance manual, architecture reference, and concurrency study guide for **Next Move**, generated from the full repository audit at commit `795579dcaac8ea9f41607198eb303c1c98b29f27`.
+> Comprehensive maintenance manual, architecture reference, and concurrency study guide for **Next Move**, updated through the final ship-readiness pass on `final_rev`.
 >
 > For enforceable rules that future changes and AI agents must follow, see [AGENTS.md](AGENTS.md). For visual tokens and fair-play design specs, see [DESIGN.md](DESIGN.md).
 
@@ -17,6 +17,7 @@
 7. [Development, Testing & Maintenance Runbook](#7-development-testing--maintenance-runbook)
 8. [Shipped Implementation Summary (Phase 1 + Phase 2)](#8-shipped-implementation-summary-phase-1--phase-2)
 9. [Container Deployment, Backup & Refactor Summary](#9-container-deployment-backup--refactor-summary)
+10. [Final Ship-Readiness Review: Engineering Discoveries & Work Conclusions](#10-final-ship-readiness-review-engineering-discoveries--work-conclusions)
 
 ---
 
@@ -63,36 +64,62 @@ flowchart TD
 | Path | Lines | Responsibility |
 |---|---|---|
 | `package.json` | 15 | Root scripts (`dev`, `build`, `start`, `test`) using `concurrently`. |
-| `DESIGN.md` | 50 | Fair-play boundary, color tokens, typography, and accessibility spec. |
-| `client/index.html` | 18 | HTML shell loading Google Fonts (`Newsreader`, `Plus Jakarta Sans`, `IBM Plex Mono`). |
+| `AGENTS.md` | 126 | Enforced engineering, multi-user concurrency, UI contrast, and two-pass refactoring guardrails. |
+| `DESIGN.md` | 73 | Fair-play boundary, 1:1 WCAG 2.2 AA palette tokens, typography, and keyboard spec. |
+| `.agents/skills/ship-readiness-audit/SKILL.md` | 30 | Repeatable 5-step pre-ship audit skill (ignore symmetry, WCAG contrast, CSP/fair-play, two-pass comments, checkpoints). |
+| `Dockerfile` / `docker-compose.yml` / `.dockerignore` / `.env.example` | 115 | Multi-stage `node:24.21.0-slim` hardened container, loopback Compose config, recursive ignores, and env template. |
+| `shared/types.d.ts` | 85 | Single source of truth for shared client/server wire contracts (`AuthUser`, `GameRecord`, `MoveAnalysisRecord`, `PaginatedGamesResponse`, `SaveManualGameInput`, `SaveAnalysisInput`). |
+| `client/index.html` | 32 | HTML shell with meta description, `/favicon.svg`, and CSP-safe non-blocking Google Fonts (`media="print"` + `<noscript>`). |
+| `client/public/favicon.svg` | 13 | Minimal Swiss Editorial `NM` serif monogram icon (`#46497A` / `#EDF2EA`). |
+| `client/public/stockfish/stockfish-17.1-lite-single-03e3232.js` | N/A | 20,672 B Stockfish WASM worker loader script. |
+| `client/public/stockfish/stockfish-17.1-lite-single-03e3232.wasm` | N/A | 7,280,741 B (~7.28 MB) single-threaded Stockfish 17.1 lite WASM binary. |
 | `client/vite.config.ts` | 15 | Vite 6 config on `:5173` proxying `/api` to `http://localhost:3001`. |
-| `client/src/main.tsx` | 11 | React 19 root mount with `StrictMode` and global CSS imports. |
-| `client/src/App.tsx` | 33 | Theme state (`localStorage`), `BrowserRouter`, routes (`/`, `/log`, `/games/:id`). |
-| `client/src/types.ts` | 54 | Client-side TypeScript domain types (duplicated from server). |
-| `client/src/components/Navbar.tsx` | 46 | Top navigation bar (`NM` monogram, Games/Log links, theme toggle). |
-| `client/src/components/SyncChessComModal.tsx` | 189 | Accessible modal for Chess.com username/year/month sync. |
-| `client/src/hooks/useContainerWidth.ts` | 32 | Callback-ref + `ResizeObserver` hook for responsive chessboard sizing. |
-| `client/src/lib/api.ts` | 96 | `fetch` wrapper for all `/api/games` endpoints (currently lacks `AbortSignal`). |
-| `client/src/lib/analyzer.ts` | 233 | `StockfishUciClient` Web Worker wrapper + `runPostGameAnalysis` pipeline. |
-| `client/src/lib/classification.ts` | 142 | Lichess win-probability sigmoid, accuracy decay, 8-tier move classification, eval formatting. |
-| `client/src/lib/openings.ts` | 98 | Longest-prefix SAN matcher over 53 ECO opening definitions. |
-| `client/src/lib/pgnClockParser.ts` | 145 | Parses `[TimeControl]` and `[%clk ...]` annotations for per-ply remaining/spent clock times. |
-| `client/src/pages/GamesPage.tsx` | 309 | Games archive table, debounced search, source/status filters, delete & sync actions. |
-| `client/src/pages/LogGamePage.tsx` | 367 | Manual completed game logger (interactive board or PGN paste); zero Stockfish imports. |
-| `client/src/pages/GameReviewPage.tsx` | 985 | Replay board, eval bar, clock bars, tabbed Moves/Info/Openings panel, Stockfish review runner, keyboard/autoplay controls. |
-| `client/src/styles/tokens.css` | 84 | CSS custom properties for light and dark themes + WCAG AA move classification colors. |
-| `client/src/styles/global.css` | 1,083 | Application styles (candidate for splitting into page/component stylesheets). |
-| `client/public/stockfish/stockfish-17.1-lite-single-03e3232.js` | — | 20,672 B Stockfish WASM worker loader script. |
-| `client/public/stockfish/stockfish-17.1-lite-single-03e3232.wasm` | — | 7,280,741 B (~7.28 MB) single-threaded Stockfish 17.1 lite WASM binary. |
-| `server/src/index.ts` | 10 | Bootstraps `NextMoveDB`, calls `createApp(db)`, listens on `PORT ?? 3001`. |
-| `server/src/app.ts` | 34 | Configures `cors()`, `express.json({ limit: '2mb' })`, `/api/health`, `/api/games`, static SPA serving. |
-| `server/src/db.ts` | 280 | `NextMoveDB` wrapper around `node:sqlite` `DatabaseSync` with schema DDL and CRUD/transaction methods. |
-| `server/src/types.ts` | 64 | Server-side TypeScript domain and input payload types. |
-| `server/src/routes/games.ts` | 205 | Express router implementing list, detail, manual insert, Chess.com sync, save analysis, delete. |
-| `server/src/services/chessComService.ts` | 112 | Fetches and normalizes Chess.com monthly game archives. |
-| `server/src/app.test.ts` | 110 | 3 Vitest + Supertest integration tests (health, manual+analysis+delete happy path, Chess.com dedup). |
-| `client/src/lib/classification.test.ts` | 100 | 4 Vitest unit tests for win probability, classification, accuracy, and formatting. |
-| `client/src/lib/pgnClockParser.test.ts` | 45 | 3 Vitest unit tests for clock parsing and duration formatting. |
+| `client/src/main.tsx` | 23 | React 19 root mount, ordered CSS module imports, and CSP-safe Google Fonts stylesheet activation. |
+| `client/src/App.tsx` | 77 | Theme state (`localStorage`), skip-to-main link, `ErrorBoundary`, `BrowserRouter`, auth-gated routes, and semantic `<footer>`. |
+| `client/src/types.ts` | 13 | Re-exports shared wire types from `shared/types.d.ts`. |
+| `client/src/context/AuthContext.tsx` | 99 | Session bootstrap (`/api/auth/me`), `login`, `register`, `logout`, and mid-session `401` sign-out handler. |
+| `client/src/components/ErrorBoundary.tsx` | 68 | Top-level React error boundary with accessible `role="alert"` recovery actions. |
+| `client/src/components/Navbar.tsx` | 87 | Top navigation bar (`NM` monogram, `aria-current="page"` links, user label, sign-out, theme toggle). |
+| `client/src/components/SyncChessComModal.tsx` | 240 | Accessible modal (`role="dialog"`, `Tab` focus trap, focus restore, open-transition reset) for Chess.com monthly sync. |
+| `client/src/components/review/constants.ts` | 172 | Pure review helpers (`parseGameForReview`, `buildFullMoveRows`, `resolvePgnStartFen`, `getFenTurn`, `formatAccuracy`, `createEmptyClassificationCounts`, `isSafeHttpsUrl`). |
+| `client/src/components/review/EvalBar.tsx` | 47 | Accessible `role="meter"` post-game evaluation bar. |
+| `client/src/components/review/PlayerBar.tsx` | 38 | Player header with initials avatar, rating, and remaining clock readout. |
+| `client/src/components/review/MovesListTab.tsx` | 187 | Scrollable scoresheet with `MoveCellButton`, classification markers, and dual `TimeBarRow` thinking bars. |
+| `client/src/components/review/GameInfoTab.tsx` | 110 | Accuracy summary, classification breakdown table (`<caption>` + `scope="col"`), and safe Chess.com link. |
+| `client/src/components/review/OpeningTab.tsx` | 46 | Detected ECO opening name, matched book sequence, and first out-of-book ply. |
+| `client/src/components/review/ReviewDock.tsx` | 187 | Sticky playback transport bar, Stockfish `role="progressbar"` status, accuracy summary, and PGN copy/export actions. |
+| `client/src/hooks/useContainerWidth.ts` | 29 | Callback-ref + `ResizeObserver` hook for responsive chessboard sizing. |
+| `client/src/hooks/useGameAnalysis.ts` | 70 | Client-side Stockfish analysis runner with `AbortController` cancellation and persistence. |
+| `client/src/hooks/useGamePlayback.ts` | 93 | Ply state, autoplay timer, and keyboard navigation (`ArrowLeft`/`ArrowRight`/`Home`/`End`/`Space`, guarded against form/tab focus). |
+| `client/src/hooks/usePrefersReducedMotion.ts` | 24 | Subscribes to `prefers-reduced-motion: reduce` to disable JS chessboard piece animation (`animationDuration={0}`). |
+| `client/src/lib/api.ts` | 193 | Typed `fetch` wrapper with `credentials: 'include'`, `AbortSignal`, `AbortError` rethrow, and `401` sign-out hook. |
+| `client/src/lib/analyzer.ts` | 315 | `StockfishUciClient` Web Worker wrapper (`15s` init / `30s` ply timeouts, `failPending`, custom `[FEN]`) + `runPostGameAnalysis`. |
+| `client/src/lib/classification.ts` | 118 | Lichess win-probability sigmoid, accuracy decay, 8-tier move classification, eval formatting. |
+| `client/src/lib/openings.ts` | 95 | Longest-prefix SAN matcher over 53 ECO opening definitions. |
+| `client/src/lib/pgnClockParser.ts` | 127 | Parses `[TimeControl]` and `[%clk ...]` annotations for per-ply remaining/spent clock times. |
+| `client/src/pages/AuthPage.tsx` | 206 | Sign In / Create Account gate with WAI-ARIA `tablist`/`tabpanel` and zero Stockfish imports. |
+| `client/src/pages/GamesPage.tsx` | 400 | Cursor-paginated archive table, debounced search, `aria-pressed` filters, inline 2-step delete confirmation, and Chess.com sync trigger. |
+| `client/src/pages/LogGamePage.tsx` | 439 | Manual completed game logger (interactive board or PGN paste, saving lock, WAI-ARIA tabs); zero Stockfish imports. |
+| `client/src/pages/GameReviewPage.tsx` | 432 | Post-game replay workspace, WAI-ARIA `tablist`/`tabpanel`, reduced-motion board, and Stockfish review dock. |
+| `client/src/styles/tokens.css` | 88 | Light and dark WCAG 2.2 AA color tokens (`--border-control`, `--ink-on-danger`, `--cls-*`), typography, radii. |
+| `client/src/styles/{base,archive,workspace,logger,auth,responsive}.css` | 1,621 | Ordered modular stylesheets (`base` 526, `archive` 246, `workspace` 597, `logger` 86, `auth` 73, `responsive` 93). |
+| `server/src/index.ts` | 118 | Bootstraps `NextMoveDB`, configures `TRUST_PROXY`, HTTP timeouts (`65s`/`66s`/`30s`), hourly session purge, and graceful shutdown. |
+| `server/src/app.ts` | 178 | Express 4 shell: security headers, CORS/CSRF, DB-backed `/api/health`, rate limiters, immutable static serving, unified JSON error handler. |
+| `server/src/db.ts` | 515 | `NextMoveDB implements AppRepository` over `node:sqlite` (`WAL`, `busy_timeout=5000`, `withImmediateTransaction`, multi-tenant schema & migration). |
+| `server/src/types.ts` | 106 | Re-exports `shared/types.d.ts` and defines `AuthRepository`, `GameRepository`, and `AppRepository`. |
+| `server/src/validation.ts` | 509 | Strict boundary validation for auth, pagination cursors, manual PGNs (`MAX_PGN_BYTES`, `MAX_PLIES`), Chess.com sync, and analysis payloads. |
+| `server/src/auth/password.ts` | 163 | Async `scrypt` (`N=16384, r=8, p=1`) behind shared FIFO semaphore, cost-cap verification, `timingSafeEqual`, and `dummyVerifyPassword`. |
+| `server/src/auth/session.ts` | 77 | 256-bit `base64url` tokens, SHA-256 hashing, prototype-safe RFC 6265 cookie parser, and `HttpOnly; SameSite=Lax` serialization. |
+| `server/src/middleware/http.ts` | 26 | Shared Express 4 `asyncHandler`, `noopMiddleware`, and `hasHttpStatusCode` guard. |
+| `server/src/middleware/auth.ts` | 73 | `resolveSessionUser`, `requireAuth`, and `csrfOriginCheck` (`Origin` + `Sec-Fetch-Site: cross-site`). |
+| `server/src/middleware/rateLimit.ts` | 70 | Bounded fixed-window in-memory IP rate limiter. |
+| `server/src/middleware/security.ts` | 123 | `X-Request-Id` JSON logging, CSP (`script-src 'self' 'wasm-unsafe-eval'`), HSTS, and fail-closed CORS allowlist. |
+| `server/src/routes/auth.ts` | 149 | `/api/auth/{me,register,login,logout}` with `issueUserSession` rotation. |
+| `server/src/routes/games.ts` | 163 | Tenant-scoped `/api/games` CRUD, Chess.com sync, and analysis persistence routes. |
+| `server/src/services/chessComService.ts` | 354 | Resilient Chess.com monthly proxy (LRU TTL + `404`-only negative cache, in-flight coalescing, FIFO semaphore, `10s` timeout, `5 MiB` cap). |
+| `server/src/utils/semaphore.ts` | 51 | Shared bounded FIFO async semaphore (`createBoundedSemaphore`) used by `scrypt` and Chess.com proxy. |
+| `server/src/app.test.ts` / `server/src/utils/semaphore.test.ts` | 2,438 | 59 server Vitest + Supertest tests (auth, tenancy, CSRF, pagination, validation, Chess.com proxy, migration, health failure, semaphore). |
+| `client/src/**/*.test.ts` | 1,105 | 52 client Vitest tests (`analyzer` 13, `api` 17, `constants` 15, `classification` 4, `pgnClockParser` 3). |
 
 ---
 
@@ -178,15 +205,31 @@ sequenceDiagram
 
 ## 4. Database Schema & Storage Internals
 
-### Entity-Relationship Diagram
+### Entity-Relationship Diagram (Shipped Multi-Tenant Schema)
 
 ```mermaid
 erDiagram
+    users ||--o{ sessions : "owns (ON DELETE CASCADE)"
+    users ||--o{ games : "owns (ON DELETE CASCADE)"
     games ||--o{ move_analyses : "has (ON DELETE CASCADE)"
+    users {
+        TEXT id PK "UUID"
+        TEXT username "NOT NULL"
+        TEXT username_lower UK "NOT NULL UNIQUE"
+        TEXT password_hash "scrypt$N$r$p$salt$hash"
+        TEXT created_at "DEFAULT datetime('now')"
+    }
+    sessions {
+        TEXT token_hash PK "SHA-256 of 256-bit token"
+        TEXT user_id FK "NOT NULL -> users.id"
+        TEXT expires_at "ISO-8601 (toISOString)"
+        TEXT created_at "DEFAULT datetime('now')"
+    }
     games {
         INTEGER id PK "AUTOINCREMENT"
+        TEXT user_id FK "NOT NULL -> users.id"
         TEXT source "CHECK ('chesscom', 'manual')"
-        TEXT external_url UK "Global UNIQUE (multi-user bug!)"
+        TEXT external_url "UNIQUE(user_id, external_url)"
         TEXT white_player "NOT NULL"
         TEXT black_player "NOT NULL"
         INTEGER white_rating "nullable"
@@ -217,23 +260,24 @@ erDiagram
     }
 ```
 
-### Existing vs. Needed Indexes
+### Active & Future Indexes
 
 | Index | Status | Purpose |
 |---|---|---|
-| `idx_games_played_at ON games(played_at DESC)` | Exists | Helps global date sorting, but lacks tie-breaker `id DESC` and tenant prefix `user_id`. |
-| `idx_move_analyses_game_id ON move_analyses(game_id, ply)` | Exists | Covers detail query `ORDER BY ply ASC` (duplicates `UNIQUE(game_id, ply)` index — one is redundant and adds write overhead). |
-| `games(user_id, played_at DESC, id DESC)` | **Missing** | Essential for multi-user keyset pagination on `/api/games`. |
-| `games(user_id, source, played_at DESC, id DESC)` | **Missing** | Covers filtered archive views without full sorting. |
-| FTS5 / Postgres `pg_trgm` GIN on player names | **Missing** | Eliminates full table scans from `LIKE '%search%'`. |
+| `idx_sessions_user_id ON sessions(user_id)` | Active | Fast session lookup/cascade cleanup per user. |
+| `idx_sessions_expires_at ON sessions(expires_at)` | Active | Bounds hourly `DELETE FROM sessions WHERE expires_at <= ?` sweeps. |
+| `idx_games_user_played_at_id ON games(user_id, played_at DESC, id DESC)` | Active | Covers tenant-scoped keyset pagination on `/api/games`. |
+| `idx_games_user_source_played_at ON games(user_id, source, played_at DESC, id DESC)` | Active | Covers source-filtered archive views without extra sorting. |
+| `UNIQUE(game_id, ply)` on `move_analyses` | Active | Enforces ply uniqueness and covers detail `ORDER BY ply ASC` (redundant `idx_move_analyses_game_id` dropped). |
+| FTS5 / Postgres `pg_trgm` GIN on player names | Deferred (Phase 3) | Upgrade path if archive size outgrows escaped `LIKE '%search%'`. |
 
-### Understanding SQLite Behavior Under Concurrency (Study Notes)
+### Understanding SQLite Behavior Under Concurrency (Shipped Hardening Notes)
 
-- **`PRAGMA journal_mode = WAL;`**: Write-Ahead Logging lets concurrent readers read from the snapshot while one writer appends to the `-wal` file. However, SQLite still allows **only one writer at a time**.
-- **Missing `PRAGMA busy_timeout = 5000;`**: Defaults to `0ms`. If two processes or connections contend for the write lock, SQLite immediately throws `SQLITE_BUSY` instead of waiting.
-- **Missing `PRAGMA synchronous = NORMAL;`**: In WAL mode, `FULL` (the default) calls `fsync` on every transaction commit, severely capping writes/sec. `NORMAL` is safe against app crashes in WAL mode and dramatically faster.
-- **Deferred `BEGIN` vs. `BEGIN IMMEDIATE`**: `server/src/db.ts` uses plain `BEGIN`, which acquires a *read* lock first and upgrades to a *write* lock only on the first `INSERT`/`UPDATE`/`DELETE`. If two concurrent writers both start deferred `BEGIN`, read, and then attempt to write, SQLite cannot grant both upgrades and fails one immediately with `SQLITE_BUSY` (ignoring `busy_timeout`!). `BEGIN IMMEDIATE` acquires the write lock up front so writers queue cleanly.
-- **Why `DatabaseSync` limits Node concurrency**: Node.js runs JavaScript on a single event loop thread. Every call to `stmt.all(...)` or `insertChessComGames(...)` executes C++ SQLite work synchronously on that thread. While one request scans 50,000 rows or commits 200 moves, **every other connected user's request waits** — even `/api/health`.
+- **`PRAGMA foreign_keys = ON;` + `PRAGMA busy_timeout = 5000;` before `PRAGMA journal_mode = WAL;`**: Setting `busy_timeout = 5000` before switching into WAL ensures concurrent startup waits on locks rather than failing immediately with `SQLITE_BUSY`.
+- **`PRAGMA synchronous = NORMAL;`**: Safe against application crashes in WAL mode while avoiding per-commit `fsync` stalls.
+- **`BEGIN IMMEDIATE` via `NextMoveDB.withImmediateTransaction`**: Acquires the write lock upfront so two writers never deadlock on deferred read-to-write lock upgrades. Schema migrations toggle `PRAGMA foreign_keys = OFF` outside the transaction because SQLite ignores `foreign_keys` changes inside open transactions.
+- **ISO-8601 Expiry Comparison**: `sessions.expires_at` stores JS `.toISOString()` (`T`/`Z`), so expiry queries bind `new Date().toISOString()` instead of SQLite `datetime('now')`.
+- **Single-Node Boundary (`DatabaseSync`)**: Node.js runs `DatabaseSync` calls synchronously on the event loop; `AppRepository` keeps route code decoupled so horizontal scaling can swap to pooled PostgreSQL without route rewrites.
 
 ---
 
@@ -252,7 +296,7 @@ erDiagram
      // cpMatch   -> Number(cpMatch[1]) * sign
      ```
    - `eval_cp` and `eval_mate` in SQLite are therefore always stored from **White's perspective** (`+` favors White, `-` favors Black).
-4. **Known Limitation**: Hardcodes `position startpos` (`analyzer.ts:113`) and `new Chess().fen()` (`GameReviewPage.tsx:114`). Games starting from a custom `[FEN "..."]` header will replay incorrectly until updated to `position fen <startFen> moves ...`.
+4. **Custom Starting Positions**: Uses `resolvePgnStartFen(chess, verboseMoves)` (`client/src/components/review/constants.ts`) and sends `position fen ${startFen}` when non-standard so `[FEN]` / `[SetUp "1"]` and Black-first PGNs analyze and replay accurately.
 
 ### 5.2 Win Probability, Accuracy & Move Classification (`client/src/lib/classification.ts`)
 
@@ -290,7 +334,7 @@ erDiagram
 ### 5.4 Opening Prefix Matcher (`client/src/lib/openings.ts`)
 
 - Performs a linear scan over 53 hardcoded `OpeningEntry` records and keeps the match with the longest SAN move prefix (`bookPlies`).
-- Time complexity is $O(M \cdot L)$ where $M=53$, $L \le 10$ — negligible, though a larger ECO catalog (thousands of lines) should switch to a trie or map lookup.
+- Time complexity is $O(M \cdot L)$ where $M=53$, $L \le 10$ (negligible; a larger ECO catalog of thousands of lines should switch to a trie or map lookup).
 
 ---
 
@@ -310,10 +354,10 @@ erDiagram
 
 #### A. Tenant-Scoped Schema & Deduplication
 ```sql
--- CURRENT (single global namespace — collides across users!)
+-- HISTORICAL (single global namespace, collided across users)
 external_url TEXT UNIQUE
 
--- TARGET (isolated per user)
+-- SHIPPED (isolated per user)
 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 UNIQUE (user_id, external_url)
 ```
@@ -321,10 +365,10 @@ Every query adds `AND user_id = ?`, returning `404` when a game does not belong 
 
 #### B. Keyset Pagination Without `pgn` Blob in List Endpoint
 ```ts
-// CURRENT (server/src/db.ts:115) — unbounded, ships full PGN for every row
+// HISTORICAL (unbounded, shipped full PGN for every row)
 SELECT * FROM games ${where} ORDER BY played_at DESC, id DESC
 
-// TARGET — lightweight projection, composite index, cursor pagination
+// SHIPPED (lightweight projection, composite index, cursor pagination)
 SELECT id, source, external_url, white_player, black_player,
        white_rating, black_rating, result, time_control, time_class,
        played_at, status, white_accuracy, black_accuracy, analyzed_at
@@ -335,7 +379,7 @@ ORDER BY played_at DESC, id DESC
 LIMIT $4; -- server clamps 1 <= limit <= 100
 ```
 
-#### C. Safe Transactional Write (`saveAnalysis`) — Eliminating TOCTOU
+#### C. Safe Transactional Write (`saveAnalysis`): Eliminating TOCTOU
 ```ts
 // CURRENT (server/src/db.ts:226-267)
 // 1. SELECT outside transaction -> race with DELETE!
@@ -394,7 +438,7 @@ const response = await fetch(url, {
 
 #### E. Client Search `AbortController` & Safe Worker `init()`
 ```ts
-// GamesPage.tsx — cancel superseded archive fetches
+// GamesPage.tsx: cancel superseded archive fetches
 useEffect(() => {
   const controller = new AbortController();
   const timer = window.setTimeout(() => {
@@ -406,7 +450,7 @@ useEffect(() => {
   };
 }, [loadGames]);
 
-// analyzer.ts — reject init() as well as evaluatePosition() on error/terminate
+// analyzer.ts: reject init() as well as evaluatePosition() on error/terminate
 private rejectPending(err: Error): void {
   if (this.readyReject) {
     const rej = this.readyReject;
@@ -425,17 +469,17 @@ private rejectPending(err: Error): void {
 
 ### 6.3 Phased Migration Roadmap
 
-1. **Phase 1 — Single-Node Hardening (Fast, Low-Risk)**
-   - Fix Express error middleware, strict `zod` validation (including `playedAt`, finite numbers, duplicate `ply`, array caps), `@types/express` alignment, explicit CORS allowlist, security headers, and per-route JSON limits.
+1. **Phase 1: Single-Node Hardening (Shipped)**
+   - Fix Express error middleware, strict validation (including `playedAt`, finite numbers, duplicate `ply`, array caps), `@types/express` alignment, explicit CORS allowlist, security headers, and per-route JSON limits.
    - Harden SQLite (`busy_timeout = 5000`, `synchronous = NORMAL`, `BEGIN IMMEDIATE`, TOCTOU fix, `RETURNING *`).
    - Add pagination without `pgn` on `GET /api/games`.
    - Add `AbortSignal.timeout` + coalescing + rate limiting + TTL cache to `chessComService.ts`.
    - Fix `GameReviewPage` / `GamesPage` / `analyzer.ts` abort and worker rejection bugs, plus graceful shutdown and `import.meta.dirname`.
    - Cache `stockfish-*.wasm` with `immutable` headers.
-2. **Phase 2 — Multi-Tenancy & Auth**
-   - Add `users` table and authentication (e.g., `httpOnly`, `secure`, `sameSite: 'lax'` session cookies or verified JWTs).
+2. **Phase 2: Multi-Tenancy & Auth (Shipped)**
+   - Add `users` table and authentication (`HttpOnly`, `Secure` in prod, `SameSite=Lax` session cookies).
    - Add `user_id NOT NULL`, migrate `UNIQUE(user_id, external_url)`, scope all endpoints, add cross-user authorization tests.
-3. **Phase 3 — Horizontal Scale**
+3. **Phase 3: Horizontal Scale (Deferred Until Traffic Outgrows Single-Node SQLite)**
    - Swap `GameRepository` to PostgreSQL with one connection pool per process (`max`, `connectionTimeoutMillis`) and PgBouncer if autoscaling.
    - Move player search to `pg_trgm` GIN index.
    - Move rate limits, Chess.com cache, and negative 404 cache to Redis.
@@ -462,13 +506,13 @@ npm test      # Use npm.cmd test on Windows if PowerShell blocks npm.ps1
 npm run build # Builds client/dist and server/dist
 ```
 
-### 7.2 Verified Baseline (at `795579dcaac8ea9f41607198eb303c1c98b29f27` + local edit in `GamesPage.tsx`)
+### 7.2 Verified Baseline (Final Ship-Readiness Pass on `final_rev`)
 
 - **Runtime**: Node.js `v24.21.0`.
-- **Tests**: `10/10` passing (`client`: 7 tests in 2 files; `server`: 3 tests in 1 file).
-- **Build**: Client Vite bundle `445.55 kB` (`136.82 kB` gzipped), CSS `20.26 kB` (`4.34 kB` gzipped); Server `tsc` clean.
+- **Tests**: `111/111` passing (`client`: 52 tests in 5 files; `server`: 59 tests in 2 files).
+- **Build**: Client Vite bundle `461.29 kB` (`142.06 kB` gzipped, 73 modules), CSS `26.42 kB` (`5.27 kB` gzipped); Server `tsc` clean under `@types/express@^4.17.21`.
 
-### 7.3 Known Bugs & Tech-Debt Backlog
+### 7.3 Historical Audit Backlog (All 20 Items Resolved Through Phase 1-2 & Final Polish)
 
 | Priority | Location | Issue |
 |---|---|---|
@@ -503,33 +547,33 @@ npm run build # Builds client/dist and server/dist
 - [x] Explicit CORS origin allowlist, CSRF origin + `Sec-Fetch-Site` check, and security headers (CSP with `'wasm-unsafe-eval'`, `nosniff`, `DENY`, HSTS in prod, `Referrer-Policy`, `Cache-Control: no-store` on `/api`).
 - [x] 7.28 MB Stockfish WASM served with `Cache-Control: public, max-age=31536000, immutable` (place behind CDN + Brotli/Gzip in high-traffic deploys).
 - [x] Graceful `SIGINT`/`SIGTERM` shutdown (`closeIdleConnections()` + `db.close()`), hourly expired-session purge, and DB-backed `/api/health` readiness probe.
-- [x] Test suite covers happy paths, error paths, constraint violations, IDOR isolation, CSRF, migration, and mutation checks (**92/92 tests passing**).
-- [x] `*.tsbuildinfo` added to `.gitignore`; unused `"stockfish"` npm dependency removed from `client/package.json`.
-- [ ] Untrack legacy `client/tsconfig.tsbuildinfo` from git index (`git rm --cached client/tsconfig.tsbuildinfo`).
-- [ ] Set `NODE_ENV=production`, `CORS_ORIGINS`, `TRUST_PROXY` (if behind a reverse proxy), and `HOST=0.0.0.0` (if containerized) in production deployment config.
+- [x] Test suite covers happy paths, error paths, constraint violations, IDOR isolation, CSRF, migration, health rejection, semaphore overflow, and client helpers (**111/111 tests passing**).
+- [x] `*.tsbuildinfo` added to `.gitignore`, legacy `client/tsconfig.tsbuildinfo` untracked (`3a32f0c`), unused `"stockfish"` npm dependency removed from `client/package.json`, and `@types/express` aligned to `^4.17.21`.
+- [x] WCAG 2.2 AA contrast (`>= 4.5:1` text, `>= 3.0:1` interactive borders), keyboard/focus-trap semantics, top-level `ErrorBoundary`, Swiss `NM` SVG favicon, and CSP-safe async font loading verified.
+- [ ] Set `NODE_ENV=production`, `CORS_ORIGINS`, `TRUST_PROXY` (if behind a reverse proxy), and `HOST=0.0.0.0` (if containerized) in production deployment config, and pin `node:24.21.0-slim@sha256:<digest>` on a Docker host.
 
 ---
 
 ## 8. Shipped Implementation Summary (Phase 1 + Phase 2)
 
-> Phases 1 and 2 have been implemented on hardened SQLite with zero new npm dependencies, audited by independent `security-auditor` and `code-reviewer` agents, and verified at **92/92 tests passing** (`client`: 37, `server`: 55) with clean `tsc` + Vite builds. Sections 1–7 preserve the original baseline audit for study purposes.
+> Phases 1 and 2 shipped on hardened SQLite with zero new runtime npm dependencies, followed by the modular refactor, container setup (§9), and final ship-readiness pass (§10).
 
-### Phase 1 — Single-Node Hardening
+### Phase 1: Single-Node Hardening
 - **Database (`server/src/db.ts`, `server/src/types.ts`)**: Async `GameRepository` abstraction, `busy_timeout = 5000` (before `WAL`), `synchronous = NORMAL`, `BEGIN IMMEDIATE`, TOCTOU check inside `saveAnalysis`, `INSERT ... RETURNING`, keyset pagination omitting `pgn`, `ESCAPE '\\'` `LIKE` escaping, `ping()`, idempotent `close()`.
 - **Chess.com Proxy (`server/src/services/chessComService.ts`)**: LRU TTL + negative `404` cache, in-flight coalescing, FIFO outbound semaphore (`2`, max queue `20` → `503`), `AbortSignal.timeout(10_000)` → `504`, `5 MiB` body cap, strict JSON shape & `chess.com` `https:` allowlist, `2_000` game archive cap.
 - **API & Security (`server/src/app.ts`, `server/src/index.ts`, `server/src/validation.ts`, `server/src/middleware/security.ts`, `server/src/middleware/rateLimit.ts`)**: Request ID + structured JSON logs, tightened CSP (`script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'`, `form-action 'self'`), CORS allowlist (strips `*` and `'null'`), bounded IP rate limiters, per-route JSON limits (`4kb`/`64kb`/`256kb`), `Cache-Control: no-store` on `/api`, `immutable` caching on `/assets` and `/stockfish` (with `404` for missing files), global JSON error handler, default `127.0.0.1` bind, and graceful shutdown (`closeIdleConnections()`).
 - **Frontend Concurrency & WASM (`client/src/lib/api.ts`, `client/src/lib/analyzer.ts`, `client/src/pages/GamesPage.tsx`, `client/src/pages/GameReviewPage.tsx`)**: `AbortSignal` propagation (with `AbortError` rethrow on `res.json()`), cursor pagination + `deletingIds: Set<number>`, fixed `loadingMore` abort reset, `failPending()` rejecting both `init()` and `evaluatePosition()` on error/`onmessageerror`/timeout/cancel, custom `[FEN]` replay, O(1) precomputed clocks, memoized `fullMoveRows`, `chess.com` URL guard, sanitized PGN export filename.
 
-### Phase 2 — Auth & Multi-Tenancy on Hardened SQLite
+### Phase 2: Auth & Multi-Tenancy on Hardened SQLite
 - **Auth Primitives (`server/src/auth/password.ts`, `server/src/auth/session.ts`)**: Async `node:crypto` `scrypt` (`N=16384, r=8, p=1`, bounded concurrency semaphore `2` + queue `16` → `503`), `timingSafeEqual`, cache-poison-safe dummy verify for unknown/`!disabled` users, 256-bit `base64url` session tokens stored only as SHA-256 hashes, `HttpOnly; SameSite=Lax; Path=/` (+ `Secure` in prod) cookie, prototype-pollution-safe cookie parser (50-pair cap, exact 43-char token regex).
 - **Multi-Tenant Schema & Migration (`server/src/db.ts`)**: `users` + `sessions` tables, `games.user_id NOT NULL` FK, `UNIQUE(user_id, external_url)`, tenant-scoped composite indexes, automatic Phase 1 → Phase 2 table-rebuild migration with `PRAGMA foreign_key_check` verification, strict `user_id = ?` scoping on every query/mutation, `user_id`/`password_hash`/`username_lower` omitted from all API responses.
 - **Auth API & CSRF (`server/src/middleware/auth.ts`, `server/src/routes/auth.ts`, `server/src/routes/games.ts`, `server/src/app.ts`)**: `GET /api/auth/me`, `POST /api/auth/register` (revokes prior cookie, `409` on duplicate), `POST /api/auth/login` (rotates cookie, uniform `401`), `POST /api/auth/logout` (deletes session & clears cookie), `requireAuth` on all `/api/games/*`, shared `buildAllowedOriginSet` for CORS + CSRF (`Origin` + `Sec-Fetch-Site: cross-site`), explicit `TRUST_PROXY` support, and hourly expired-session cleanup timer.
 - **Frontend Auth & Hygiene (`client/src/context/AuthContext.tsx`, `client/src/pages/AuthPage.tsx`, `client/src/styles/auth.css`, `client/src/components/Navbar.tsx`, `client/src/components/SyncChessComModal.tsx`, `client/src/App.tsx`)**: Session gating, Swiss Editorial Sign In / Create Account card, mid-session `401` auto-sign-out (`setUnauthorizedHandler`), logout navigation reset to `/`, per-user `localStorage` scoping for Chess.com username (`autoComplete="off"`), mobile navbar wrapping at `<= 640px`, and removal of unused `stockfish` npm dependency from `client/package.json`.
 
-### Verification Snapshot (Post-Phase 2)
-- `npm.cmd test`: **92/92 passing** (`client`: 4 files, 37 passed; `server`: 1 file, 55 passed).
-- `npm.cmd run build`: Client (`tsc -b && vite build`, 58 modules, `454.19 kB` JS / `139.31 kB` gzipped) and Server (`tsc`) clean.
-- Strict Fair-Play Boundary confirmed: `LogGamePage.tsx` and `AuthPage.tsx` have zero Stockfish/`analyzer`/Worker imports.
+### Verification Snapshot (Historical Post-Phase 2 -> Current Final Pass)
+- Post-Phase 2 baseline: `92/92` tests (`client`: 37, `server`: 55; 58 Vite modules).
+- Current final ship-readiness baseline: **111/111 tests passing** (`client`: 5 files / 52 tests; `server`: 2 files / 59 tests; 73 Vite modules, `461.29 kB` JS / `142.06 kB` gzipped, `26.42 kB` CSS / `5.27 kB` gzipped).
+- Strict Fair-Play Boundary confirmed: `LogGamePage.tsx` and `AuthPage.tsx` have zero Stockfish/`analyzer`/`useGameAnalysis`/Worker imports.
 
 ---
 
@@ -600,3 +644,32 @@ Verify copied backups periodically with `PRAGMA integrity_check;` and store them
    *(Replace `<project>` with your Compose project name from `docker volume ls` and `next-move` with your built image name if tagged differently.)*
 3. **Redeploy previous version**: Check out the prior git commit or pinned image tag and run `docker compose up -d --build` (or `docker compose up -d` for a prebuilt image).
 4. **Verify health**: Confirm `GET /api/health` returns HTTP `200` with `{ "status": "ok", "app": "Next Move", "db": "ok" }`.
+
+---
+
+## 10. Final Ship-Readiness Review: Engineering Discoveries & Work Conclusions
+
+The final pre-ship review on `final_rev` combined UI/accessibility auditing (`antislop` Mode 1 `DURING`), two-pass refactoring (`code-simplification` followed by strictly comments-only `antislop-code`), dependency/ignore hygiene, and `/learn` guardrail persistence.
+
+### 10.1 Critical Bug Fixed: `SyncChessComModal` Error-Wiping Effect Race
+- **Discovery**: `client/src/components/SyncChessComModal.tsx` previously placed `[open, loading, onClose]` in the same `useEffect` that ran `setError(null)` and `inputRef.current?.focus()`. Whenever `syncChessComGames` threw an error, the `finally` block flipped `loading` from `true` back to `false`, re-running the effect and immediately clearing the API error banner before the user could read it.
+- **Resolution**: Isolated open-transition reset (`wasOpenRef` gating `false -> true` only) from the `keydown` listener, added a `Tab` / `Shift+Tab` focus trap inside `.modal-card`, and restored focus to the opener button on close.
+
+### 10.2 WCAG 2.2 AA Contrast & Token Dual-Source Lock
+- **Discovery**: Despite inline comments claiming WCAG AA compliance, luminance math proved that 6 light-mode `--cls-*` tokens (`2.95:1` to `4.42:1`), dark `.btn-danger:hover` (`#ffffff` on `#fca5a5` = `1.90:1`), and `--border-hairline` on interactive inputs/buttons (`1.64:1` light / `1.65:1` dark, failing WCAG 1.4.11 `3:1`) violated contrast standards, while hex values had drifted between `client/src/styles/tokens.css` and `DESIGN.md`.
+- **Resolution**: Split passive layout hairlines (`--border-hairline`) from interactive control borders (`--border-control`: `#565a87` light `>=3.92:1`, `#7d83b2` dark `>=3.59:1`), darkened light `--ink-muted` and `--cls-*` tokens to `>=4.55:1` across all 5 light surfaces, added `--ink-on-danger` (`7.32:1` light / `9.19:1` dark), restored `2px` `:focus-visible` outlines on inputs, enforced `>=44px` touch targets at `<=980px`, and locked `DESIGN.md` 1:1 with `tokens.css`.
+
+### 10.3 CSP-Safe Non-Blocking Fonts & Visual Asset Hygiene
+- **Discovery**: `client/index.html` had a render-blocking Google Fonts `<link rel="stylesheet">` in `<head>` and no favicon (`404 /favicon.ico`). Using an inline `onload="this.media='all'"` handler would fail under production CSP (`script-src 'self' 'wasm-unsafe-eval'`).
+- **Resolution**: Added a sharp Swiss Editorial `NM` serif monogram `client/public/favicon.svg`, loaded Google Fonts with `media="print"` + `<noscript>` fallback in `client/index.html`, and promoted `link.media = 'all'` in `client/src/main.tsx` (100% CSP-compliant).
+
+### 10.4 UI Resilience, Accessibility Semantics & Destructive-Action Safety
+- Added top-level `client/src/components/ErrorBoundary.tsx`, skip-to-main link (`#main-content`), semantic `<footer>`, `<h1>` hierarchy across every route/state, route-aware `document.title`, and `aria-current="page"` on primary nav links.
+- Replaced single-click unconfirmed row deletion in `GamesPage.tsx` with an inline 2-step `Delete -> Confirm / Cancel` flow (`Escape` cancels, `aria-busy` during request), added `aria-pressed` on filter buttons, and added `<caption className="sr-only">` + `<th scope="col">` to data tables.
+- Completed WAI-ARIA `tablist`/`tabpanel` + arrow-key navigation across `AuthPage`, `LogGamePage`, and `GameReviewPage` (guarding `useGamePlayback` against hijacking tab focus), added `usePrefersReducedMotion` (`animationDuration={0}` on `Chessboard`), added `role="progressbar"` on Stockfish analysis progress, locked `/log` inputs during `saving`, and extracted all 20 static `style={{...}}` objects into CSS classes.
+
+### 10.5 Express 4 Type Alignment, Dependency Audit & Two-Pass Refactoring
+- **Type Alignment & Audit**: Downgraded `@types/express` in `server/package.json` from `^5.0.0` to `^4.17.21` to match runtime `express@^4.21.2`. `npm.cmd audit` verified **0 production vulnerabilities** (`--omit=dev`); `3` dev-only advisories in `vitest` / `@vitest/mocker` / `tinypool` require a breaking major bump (`vitest@5.1.2`) and are explicitly tracked for an isolated dependency PR.
+- **Pass 1 (`code-simplification`)**: Extracted shared `server/src/utils/semaphore.ts` (+3 unit tests) and `server/src/middleware/http.ts` (`asyncHandler`, `noopMiddleware`, `hasHttpStatusCode`), deduplicated `NextMoveDB.withImmediateTransaction` and `buildGamesTableDdl`, unified validation helpers, wired `SaveManualGameInput`/`SaveAnalysisInput` into `client/src/lib/api.ts`, extracted `MoveCellButton`/`TimeBarRow`/`formatAccuracy`/`getFenTurn`/`resolvePgnStartFen`/`cloneChessFromPgn`, removed zero-caller `AuthContext.refreshUser`, `useGamePlayback.setIsPlaying`, and redundant server aliases, and added `/api/health` rejection + `constants.ts` unit tests (`111/111` total).
+- **Pass 2 (`antislop-code`, comments-only)**: Trimmed 28 comment violations (removing `>=3`-line signature-echo JSDocs and workflow narration) and added 24 concise 1-2 line 'why' notes on critical concurrency, security, and protocol invariants without touching executable code.
+- **Reusable Guardrails (`/learn`)**: Updated `AGENTS.md` (pruned stale pre-Phase-1 references and added §4.1 within the `24,000`-byte cap), created `.agents/skills/ship-readiness-audit/SKILL.md`, fixed `.gitignore` / `.dockerignore` symmetry (`SESSION_CONTEXT.md`, `.env.*`, `.agents`), and established rolling `SESSION_CONTEXT.md` checkpoints after every work slice.
